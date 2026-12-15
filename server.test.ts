@@ -399,4 +399,37 @@ describe('Dual-Mode VPN State & WireGuard Control', () => {
 
     serverMod.setWgBackendForTest(null);
   });
+
+  it('should clear state cleanly on disconnect when WireGuard interface was already removed externally', async () => {
+    serverMod.resetVpnStateForTest();
+    serverMod.setWgBackendForTest({
+      checkTools: () => ({ installed: true, wg: true, wg_quick: true, sudo_ok: true }),
+      runWgQuick: async (action: 'up' | 'down', iface: string) => {
+        if (action === 'up') return { ok: true, exitCode: 0 };
+        return { ok: false, exitCode: 1, error: `wg-quick: \`${iface}' is not a WireGuard interface` };
+      },
+      getStats: () => ({ active: false, stats: null }),
+    });
+
+    const connRes = await fetch(`${TEST_URL}/api/wg/connect`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: profileA.id }),
+    });
+    expect(connRes.status).toBe(200);
+
+    // Disconnect while interface is already gone externally
+    const discRes = await fetch(`${TEST_URL}/api/disconnect`, { method: 'POST' });
+    expect(discRes.status).toBe(200);
+    const discData = await discRes.json() as any;
+    expect(discData.success).toBe(true);
+
+    const statusData = await (await fetch(`${TEST_URL}/api/status`)).json() as any;
+    expect(statusData.connected).toBe(false);
+    expect(statusData.status).toBe('disconnected');
+    expect(statusData.mode).toBeNull();
+    expect(statusData.wgProfile).toBeNull();
+
+    serverMod.setWgBackendForTest(null);
+  });
 });

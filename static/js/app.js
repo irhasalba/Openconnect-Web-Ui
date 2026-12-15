@@ -14,6 +14,7 @@ let editingPortalId = null;
 let savedWgProfiles = [];
 let selectedWgFilename = '';
 let wgConnecting = false;
+let gpConnecting = false;
 
 document.addEventListener('DOMContentLoaded', () => {
     initNavigation();
@@ -382,6 +383,9 @@ function onWgSelectChange() {
     if (select && select.value) {
         localStorage.setItem('wg_last_profile_id', select.value);
     }
+    if (lastStatus) {
+        updateUI(lastStatus);
+    }
 }
 
 function openWgManager() {
@@ -573,6 +577,7 @@ async function startConnection() {
         return;
     }
 
+    gpConnecting = true;
     document.getElementById('portalForm').classList.add('hidden');
     document.getElementById('mainActionBtn').classList.add('hidden');
     document.getElementById('loadingState').classList.remove('hidden');
@@ -588,6 +593,7 @@ async function startConnection() {
         const data = await resp.json();
 
         if (!data.success) {
+            gpConnecting = false;
             document.getElementById('loadingState').classList.add('hidden');
             showToast(data.message || 'Failed to start connection', 'error');
             showPortalInput();
@@ -602,6 +608,8 @@ async function startConnection() {
         showToast('Network error: ' + e.message, 'error');
         showPortalInput();
         console.error(e);
+    } finally {
+        gpConnecting = false;
     }
 }
 
@@ -721,8 +729,18 @@ function updateUI(data) {
         badge.querySelector('.status-text').textContent = 'Disconnected';
     }
 
-    // Cross-mode active banner
-    if (isOtherModeActive) {
+    const wgDropdown = document.getElementById('wgProfileDropdown');
+    const selectedWgId = wgDropdown ? parseInt(wgDropdown.value, 10) : NaN;
+    const isDifferentWgProfile =
+        currentMode === 'wireguard' &&
+        activeMode === 'wireguard' &&
+        data.status === 'connected' &&
+        data.wgProfile &&
+        Number.isFinite(selectedWgId) &&
+        selectedWgId !== data.wgProfile.id;
+
+    // Cross-mode (or different WG profile) active banner
+    if (isOtherModeActive || isDifferentWgProfile) {
         const otherLabel =
             activeMode === 'wireguard'
                 ? `Active: WireGuard (${data.wgProfile?.name || 'Connected'})`
@@ -780,7 +798,7 @@ function updateUI(data) {
         mainBtn.className = 'btn btn-danger connect-btn-large';
         mainBtn.onclick = handleDisconnect;
         mainBtn.classList.remove('hidden');
-    } else if (activeMode === 'globalprotect' && data.status === 'connecting') {
+    } else if (gpConnecting || (activeMode === 'globalprotect' && data.status === 'connecting')) {
         if (!data.prompt) loadingState.classList.remove('hidden');
         mainBtn.textContent = 'Disconnect';
         mainBtn.className = 'btn btn-danger connect-btn-large';
@@ -801,10 +819,11 @@ function updateUI(data) {
     // WireGuard section controls & live stats
     const wgBtn = document.getElementById('wgMainActionBtn');
     const wgStatsGrid = document.getElementById('wgStatsGrid');
-    const wgDropdown = document.getElementById('wgProfileDropdown');
 
     if (activeMode === 'wireguard' && data.status === 'connected' && data.wgProfile) {
-        if (wgDropdown) wgDropdown.value = String(data.wgProfile.id);
+        if (wgDropdown && !wgDropdown.value) {
+            wgDropdown.value = String(data.wgProfile.id);
+        }
         wgStatsGrid.classList.remove('hidden');
         document.getElementById('wgStatAddress').textContent = data.wgProfile.address || '-';
         document.getElementById('wgStatEndpoint').textContent =
@@ -814,9 +833,15 @@ function updateUI(data) {
             `↓ ${formatBytes(data.wgStats?.rxBytes || 0)} / ↑ ${formatBytes(data.wgStats?.txBytes || 0)}`;
 
         wgBtn.disabled = false;
-        wgBtn.textContent = 'Disconnect';
-        wgBtn.className = 'btn btn-danger connect-btn-large';
-        wgBtn.onclick = handleDisconnect;
+        if (isDifferentWgProfile) {
+            wgBtn.textContent = 'Switch & Connect WireGuard';
+            wgBtn.className = 'btn btn-primary connect-btn-large';
+            wgBtn.onclick = startWgConnection;
+        } else {
+            wgBtn.textContent = 'Disconnect';
+            wgBtn.className = 'btn btn-danger connect-btn-large';
+            wgBtn.onclick = handleDisconnect;
+        }
     } else if (wgConnecting || (activeMode === 'wireguard' && data.status === 'connecting')) {
         wgStatsGrid.classList.add('hidden');
         wgBtn.disabled = true;

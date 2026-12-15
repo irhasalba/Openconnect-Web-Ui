@@ -11,6 +11,8 @@ import {
   withTempWgConfig,
   parseWgDump,
   redactWgLogLine,
+  resolveRuntimeDir,
+  runCommandWithTimeout,
 } from './wireguard';
 
 const VALID_CONF = `[Interface]
@@ -108,5 +110,47 @@ describe('wireguard.ts', () => {
   it('redacts PrivateKey and PresharedKey values if present in log lines', () => {
     expect(redactWgLogLine('PrivateKey = secretkey123')).not.toContain('secretkey123');
     expect(redactWgLogLine('PresharedKey = psk456')).not.toContain('psk456');
+  });
+
+  it('falls back to /tmp/gp-connect-<uid> when XDG_RUNTIME_DIR is inaccessible', () => {
+    const prev = process.env.XDG_RUNTIME_DIR;
+    try {
+      process.env.XDG_RUNTIME_DIR = '/nonexistent-gp-connect-xdg-dir-99999';
+      const dir = resolveRuntimeDir();
+      expect(dir.startsWith('/tmp/gp-connect-')).toBe(true);
+    } finally {
+      if (prev === undefined) delete process.env.XDG_RUNTIME_DIR;
+      else process.env.XDG_RUNTIME_DIR = prev;
+    }
+  });
+
+  it('breaks out of timeout cleanly even when a child process holds stdout open and cleans up temp file', async () => {
+    const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wg-timeout-'));
+    const runtimeDir = path.join(baseDir, 'runtime');
+    let seenPath = '';
+    const start = Date.now();
+    try {
+      const res = await withTempWgConfig(
+        'wg-deadbeef',
+        VALID_CONF,
+        async (tempPath) => {
+          seenPath = tempPath;
+          // Spawn a command whose grandchild keeps stdout open past the 150ms timeout
+          return runCommandWithTimeout(
+            ['bash', '-c', '(sleep 5) & echo started; sleep 5'],
+            150,
+            () => {}
+          );
+        },
+        runtimeDir
+      );
+      const elapsed = Date.now() - start;
+      expect(res.ok).toBe(false);
+      expect(res.error).toMatch(/timed out/i);
+      expect(elapsed).toBeLessThan(2000);
+      expect(fs.existsSync(seenPath)).toBe(false);
+    } finally {
+      fs.rmSync(baseDir, { recursive: true, force: true });
+    }
   });
 });

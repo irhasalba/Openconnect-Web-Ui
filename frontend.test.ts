@@ -27,4 +27,18 @@ describe('Dual-Mode Frontend Assets', () => {
     const result = await Bun.build({ entrypoints: [jsPath], write: false });
     expect(result.success).toBe(true);
   });
+
+  it('guards in-flight GlobalProtect switching and avoids snapping back WG dropdown selection', () => {
+    const js = fs.readFileSync(jsPath, 'utf-8');
+    const serverSrc = fs.readFileSync(path.join(import.meta.dir, 'server.ts'), 'utf-8');
+
+    // Backend stale PTY data guard
+    expect(serverSrc).toContain('if (vpnState.process !== proc) return;');
+
+    // Frontend gpConnecting guard for switching from WG -> GP
+    expect(js).toContain('let gpConnecting = false;');
+
+    // Frontend does not unconditionally clobber wgDropdown.value every poll while connected
+    expect(js).not.toContain('if (wgDropdown) wgDropdown.value = String(data.wgProfile.id);');
+  });
 });

@@ -184,7 +184,13 @@ async function disconnectActiveVpn(): Promise<{ ok: boolean; error?: string }> {
     if (configContent) {
       const res = await wgBackend.runWgQuick('down', iface, configContent, logMessage);
       if (!res.ok) {
-        return { ok: false, error: res.error || 'Failed to bring down WireGuard interface' };
+        const alreadyGone =
+          /is not a WireGuard interface/i.test(res.error || '') || !wgBackend.getStats(iface).active;
+        if (alreadyGone) {
+          logMessage(`WireGuard interface ${iface} was already down`, 'warning');
+        } else {
+          return { ok: false, error: res.error || 'Failed to bring down WireGuard interface' };
+        }
       }
     }
 
@@ -306,6 +312,7 @@ function runGpclient(portal: string) {
           cols: 80,
           rows: 24,
           data(terminal, data) {
+            if (vpnState.process !== proc) return;
             terminalRef = terminal;
             
             const text = new TextDecoder().decode(data);

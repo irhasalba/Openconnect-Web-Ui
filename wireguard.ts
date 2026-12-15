@@ -148,7 +148,12 @@ export function stripSaveConfig(configContent: string): string {
 export function resolveRuntimeDir(): string {
   const xdg = (process.env.XDG_RUNTIME_DIR || '').trim();
   if (xdg) {
-    return path.join(xdg, 'gp-connect');
+    try {
+      fs.accessSync(xdg, fs.constants.W_OK | fs.constants.X_OK);
+      return path.join(xdg, 'gp-connect');
+    } catch {
+      // Fall back to /tmp when XDG_RUNTIME_DIR is not accessible
+    }
   }
   const uid = typeof process.getuid === 'function' ? process.getuid() : 'user';
   return path.join('/tmp', `gp-connect-${uid}`);
@@ -253,6 +258,112 @@ export function checkWireguardTools(): WGToolsStatus {
   };
 }
 
+function startStreamReader(stream: ReadableStream<Uint8Array> | null | undefined) {
+  if (!stream) {
+    return { cancel: () => {}, promise: Promise.resolve('') };
+  }
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  const promise = (async () => {
+    let text = '';
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) text += decoder.decode(value, { stream: true });
+      }
+      text += decoder.decode();
+    } catch {
+      // Stream cancelled or closed on timeout
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {}
+    }
+    return text;
+  })();
+
+  return {
+    cancel: () => {
+      reader.cancel().catch(() => {});
+    },
+    promise,
+  };
+}
+
+export async function runCommandWithTimeout(
+  cmd: string[],
+  timeoutMs: number,
+  onLog: LogFn
+): Promise<{ ok: boolean; exitCode: number; error?: string }> {
+  const proc = Bun.spawn(cmd, {
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
+
+  const stdoutReader = startStreamReader(proc.stdout as ReadableStream<Uint8Array>);
+  const stderrReader = startStreamReader(proc.stderr as ReadableStream<Uint8Array>);
+
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<{ timedOut: true }>((resolve) => {
+    timer = setTimeout(() => {
+      try {
+        proc.kill('SIGTERM');
+      } catch {}
+      stdoutReader.cancel();
+      stderrReader.cancel();
+      setTimeout(() => {
+        try {
+          proc.kill('SIGKILL');
+        } catch {}
+      }, 50);
+      resolve({ timedOut: true });
+    }, timeoutMs);
+  });
+
+  const completionPromise = Promise.all([
+    stdoutReader.promise,
+    stderrReader.promise,
+    proc.exited,
+  ]).then(([stdoutText, stderrText, exitCode]) => ({
+    timedOut: false as const,
+    stdoutText,
+    stderrText,
+    exitCode,
+  }));
+
+  const outcome = await Promise.race([completionPromise, timeoutPromise]);
+  if (timer) clearTimeout(timer);
+
+  if (outcome.timedOut) {
+    const msg = `Command timed out after ${timeoutMs / 1000}s`;
+    onLog(msg, 'error');
+    return { ok: false, exitCode: -1, error: msg };
+  }
+
+  const { stdoutText, stderrText, exitCode } = outcome;
+  for (const rawLine of stdoutText.split('\n')) {
+    const line = redactWgLogLine(rawLine);
+    if (line) onLog(line, 'info');
+  }
+
+  const stderrLines: string[] = [];
+  for (const rawLine of stderrText.split('\n')) {
+    const line = redactWgLogLine(rawLine);
+    if (line) {
+      stderrLines.push(line);
+      onLog(line, exitCode === 0 ? 'info' : 'error');
+    }
+  }
+
+  if (exitCode !== 0) {
+    const errDetail = stderrLines[stderrLines.length - 1] || `Command exited with code ${exitCode}`;
+    return { ok: false, exitCode, error: errDetail };
+  }
+
+  return { ok: true, exitCode: 0 };
+}
+
 export async function runWgQuick(
   action: 'up' | 'down',
   interfaceName: string,
@@ -264,53 +375,7 @@ export async function runWgQuick(
   try {
     return await withTempWgConfig(interfaceName, configContent, async (tempPath) => {
       onLog(`Running: wg-quick ${action} ${interfaceName}`, 'info');
-
-      const proc = Bun.spawn(['sudo', '-n', 'wg-quick', action, tempPath], {
-        stdout: 'pipe',
-        stderr: 'pipe',
-      });
-
-      let timedOut = false;
-      const timer = setTimeout(() => {
-        timedOut = true;
-        try {
-          proc.kill();
-        } catch {}
-      }, timeoutMs);
-
-      const [stdoutText, stderrText, exitCode] = await Promise.all([
-        new Response(proc.stdout).text(),
-        new Response(proc.stderr).text(),
-        proc.exited,
-      ]);
-      clearTimeout(timer);
-
-      for (const rawLine of stdoutText.split('\n')) {
-        const line = redactWgLogLine(rawLine);
-        if (line) onLog(line, 'info');
-      }
-
-      const stderrLines: string[] = [];
-      for (const rawLine of stderrText.split('\n')) {
-        const line = redactWgLogLine(rawLine);
-        if (line) {
-          stderrLines.push(line);
-          onLog(line, exitCode === 0 ? 'info' : 'error');
-        }
-      }
-
-      if (timedOut) {
-        const msg = `wg-quick ${action} timed out after ${timeoutMs / 1000}s`;
-        onLog(msg, 'error');
-        return { ok: false, exitCode: -1, error: msg };
-      }
-
-      if (exitCode !== 0) {
-        const errDetail = stderrLines[stderrLines.length - 1] || `wg-quick ${action} exited with code ${exitCode}`;
-        return { ok: false, exitCode, error: errDetail };
-      }
-
-      return { ok: true, exitCode: 0 };
+      return runCommandWithTimeout(['sudo', '-n', 'wg-quick', action, tempPath], timeoutMs, onLog);
     });
   } catch (e) {
     const msg = `Failed to run wg-quick ${action}: ${e}`;
