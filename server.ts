@@ -18,6 +18,11 @@ import { execSync } from 'child_process';
 import { promisify } from 'util';
 import * as fs from 'fs';
 import * as path from 'path';
+import {
+  deriveProfileName,
+  generateInterfaceName,
+  parseWgConfig,
+} from './wireguard';
 
 const app = new Hono();
 
@@ -35,7 +40,32 @@ function initDb() {
       url TEXT NOT NULL UNIQUE
     )
   `);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS wg_profiles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      interface_name TEXT NOT NULL UNIQUE,
+      config_content TEXT NOT NULL,
+      address TEXT,
+      endpoint TEXT,
+      dns TEXT,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
 }
+
+export interface WGProfileSummary {
+  id: number;
+  name: string;
+  interface_name: string;
+  address: string | null;
+  endpoint: string | null;
+  dns: string | null;
+  created_at?: string;
+}
+
+const WG_PROFILE_SELECT =
+  'SELECT id, name, interface_name, address, endpoint, dns, created_at FROM wg_profiles';
 
 initDb();
 
@@ -295,6 +325,110 @@ app.delete('/api/portals/:id', (c) => {
     const result = db.query('DELETE FROM portals WHERE id = ?').run(id);
     if ((result.changes ?? 0) === 0) {
       return c.json({ success: false, message: 'Portal not found' }, 404);
+    }
+    return c.json({ success: true });
+  } catch (e) {
+    return c.json({ success: false, message: String(e) }, 500);
+  }
+});
+
+// API: List WireGuard profiles
+app.get('/api/wg/profiles', (c) => {
+  try {
+    const rows = db.query(`${WG_PROFILE_SELECT} ORDER BY name COLLATE NOCASE ASC`).all();
+    return c.json({ success: true, profiles: rows });
+  } catch (e) {
+    return c.json({ success: false, message: String(e) }, 500);
+  }
+});
+
+// API: Import WireGuard profile
+app.post('/api/wg/profiles', async (c) => {
+  try {
+    const data = await c.req.json();
+    const rawConfig = typeof data.config === 'string' ? data.config : '';
+    let parsed;
+    try {
+      parsed = parseWgConfig(rawConfig);
+    } catch (err: any) {
+      return c.json({ success: false, message: err?.message || 'Invalid WireGuard config' }, 400);
+    }
+
+    const finalName = deriveProfileName(
+      typeof data.name === 'string' ? data.name : undefined,
+      typeof data.filename === 'string' ? data.filename : undefined,
+      parsed.endpoint
+    );
+    const interfaceName = generateInterfaceName();
+
+    try {
+      const result = db
+        .query(
+          'INSERT INTO wg_profiles (name, interface_name, config_content, address, endpoint, dns) VALUES (?, ?, ?, ?, ?, ?)'
+        )
+        .run(
+          finalName,
+          interfaceName,
+          parsed.configContent,
+          parsed.address,
+          parsed.endpoint,
+          parsed.dns
+        );
+      const row = db.query(`${WG_PROFILE_SELECT} WHERE id = ?`).get(result.lastInsertRowid);
+      return c.json({ success: true, profile: row }, 201);
+    } catch (e) {
+      if (String(e).includes('UNIQUE')) {
+        return c.json({ success: false, message: 'A WireGuard profile with this name already exists' }, 409);
+      }
+      throw e;
+    }
+  } catch (e) {
+    return c.json({ success: false, message: String(e) }, 500);
+  }
+});
+
+// API: Rename WireGuard profile
+app.put('/api/wg/profiles/:id', async (c) => {
+  try {
+    const id = parseInt(c.req.param('id'), 10);
+    if (!Number.isFinite(id)) {
+      return c.json({ success: false, message: 'Invalid profile ID' }, 400);
+    }
+    const data = await c.req.json();
+    const name = (typeof data.name === 'string' ? data.name : '').trim();
+
+    if (!name) {
+      return c.json({ success: false, message: 'Profile name is required' }, 400);
+    }
+
+    try {
+      const result = db.query('UPDATE wg_profiles SET name = ? WHERE id = ?').run(name, id);
+      if ((result.changes ?? 0) === 0) {
+        return c.json({ success: false, message: 'WireGuard profile not found' }, 404);
+      }
+      const row = db.query(`${WG_PROFILE_SELECT} WHERE id = ?`).get(id);
+      return c.json({ success: true, profile: row });
+    } catch (e) {
+      if (String(e).includes('UNIQUE')) {
+        return c.json({ success: false, message: 'A WireGuard profile with this name already exists' }, 409);
+      }
+      throw e;
+    }
+  } catch (e) {
+    return c.json({ success: false, message: String(e) }, 500);
+  }
+});
+
+// API: Delete WireGuard profile
+app.delete('/api/wg/profiles/:id', (c) => {
+  try {
+    const id = parseInt(c.req.param('id'), 10);
+    if (!Number.isFinite(id)) {
+      return c.json({ success: false, message: 'Invalid profile ID' }, 400);
+    }
+    const result = db.query('DELETE FROM wg_profiles WHERE id = ?').run(id);
+    if ((result.changes ?? 0) === 0) {
+      return c.json({ success: false, message: 'WireGuard profile not found' }, 404);
     }
     return c.json({ success: true });
   } catch (e) {
