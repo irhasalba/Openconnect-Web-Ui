@@ -53,12 +53,26 @@
             <!-- Connect View -->
             <div class="view active" id="view-connect">
                 <header class="view-header">
-                    <h1>GlobalProtect VPN</h1>
-                    <p class="subtitle">Enter your portal address, the rest is automatic</p>
+                    <h1 id="connectViewTitle">GlobalProtect VPN</h1>
+                    <p class="subtitle" id="connectViewSubtitle">Enter your portal address, the rest is automatic</p>
                 </header>
 
                 <div class="connect-container">
                     <div class="connection-card">
+                        <div class="mode-switcher" id="modeSwitcher" role="tablist" aria-label="VPN Mode">
+                            <button type="button" class="mode-btn active" data-mode="globalprotect" onclick="setMode('globalprotect')">
+                                GlobalProtect
+                            </button>
+                            <button type="button" class="mode-btn" data-mode="wireguard" onclick="setMode('wireguard')">
+                                WireGuard
+                            </button>
+                        </div>
+
+                        <div class="active-other-banner hidden" id="activeOtherBanner">
+                            <span id="activeOtherText">Active connection</span>
+                            <button type="button" class="btn btn-danger btn-sm" onclick="handleDisconnect()">Disconnect</button>
+                        </div>
+
                         <div class="connection-icon" id="connectionIcon">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                 <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
@@ -69,92 +83,125 @@
                         <div class="connection-status" id="connectionStatus">Disconnected</div>
                         <div class="connection-info" id="connectionInfo">Ready to connect</div>
 
-                        <div class="portal-selector" id="portalSelector">
-                            <div class="portal-select-row">
-                                <select id="portalDropdown" onchange="onPortalSelectChange()">
-                                    <option value="">-- Select Saved Portal --</option>
-                                </select>
-                                <button class="btn btn-secondary btn-icon" onclick="openPortalManager()" title="Manage Portals">
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                        <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
-                                        <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
-                                    </svg>
-                                </button>
-                            </div>
-                        </div>
-
-                        <button class="btn btn-primary connect-btn-large" id="mainActionBtn" onclick="showPortalInput()">
-                            Connect VPN
-                        </button>
-
-                        <!-- Single step: Portal URL -->
-                        <form class="inline-portal-form hidden" id="portalForm" onsubmit="event.preventDefault(); startConnection();">
-                            <div class="portal-input-group">
-                                <div class="portal-input-icon">
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                        <circle cx="12" cy="12" r="10"/>
-                                        <line x1="2" y1="12" x2="22" y2="12"/>
-                                        <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
-                                    </svg>
+                        <!-- GlobalProtect Mode Section -->
+                        <div id="gpSection">
+                            <div class="portal-selector" id="portalSelector">
+                                <div class="portal-select-row">
+                                    <select id="portalDropdown" onchange="onPortalSelectChange()">
+                                        <option value="">-- Select Saved Portal --</option>
+                                    </select>
+                                    <button class="btn btn-secondary btn-icon" onclick="openPortalManager()" title="Manage Portals">
+                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                            <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
+                                            <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
+                                        </svg>
+                                    </button>
                                 </div>
-                                <input
-                                    type="text"
-                                    id="portal"
-                                    placeholder="your-vpn-tunnel.com"
-                                    autocomplete="off"
-                                    spellcheck="false"
-                                    required
-                                >
-                                <button type="submit" class="btn btn-primary">Connect</button>
                             </div>
-                            <div class="portal-hint">
-                                Portal URL only, no <code>https://</code> needed. Any saved login is reused automatically.
-                            </div>
-                            <div class="form-actions" style="justify-content: center; margin-top: 16px;">
-                                <button type="button" class="btn btn-secondary btn-sm" onclick="cancelConnection()">
+
+                            <button class="btn btn-primary connect-btn-large" id="mainActionBtn" onclick="showPortalInput()">
+                                Connect VPN
+                            </button>
+
+                            <!-- Single step: Portal URL -->
+                            <form class="inline-portal-form hidden" id="portalForm" onsubmit="event.preventDefault(); startConnection();">
+                                <div class="portal-input-group">
+                                    <div class="portal-input-icon">
+                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                            <circle cx="12" cy="12" r="10"/>
+                                            <line x1="2" y1="12" x2="22" y2="12"/>
+                                            <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
+                                        </svg>
+                                    </div>
+                                    <input
+                                        type="text"
+                                        id="portal"
+                                        placeholder="your-vpn-tunnel.com"
+                                        autocomplete="off"
+                                        spellcheck="false"
+                                        required
+                                    >
+                                    <button type="submit" class="btn btn-primary">Connect</button>
+                                </div>
+                                <div class="portal-hint">
+                                    Portal URL only, no <code>https://</code> needed. Any saved login is reused automatically.
+                                </div>
+                                <div class="form-actions" style="justify-content: center; margin-top: 16px;">
+                                    <button type="button" class="btn btn-secondary btn-sm" onclick="cancelConnection()">
+                                        Cancel
+                                    </button>
+                                </div>
+                            </form>
+
+                            <!-- Waiting / connecting -->
+                            <div class="loading-state inline hidden" id="loadingState">
+                                <div class="spinner"></div>
+                                <p id="loadingText">Connecting...</p>
+                                <p class="loading-sub">A browser window will open if your portal uses SSO / SAML.</p>
+                                <button type="button" class="btn btn-secondary btn-sm" onclick="handleDisconnect()">
                                     Cancel
                                 </button>
                             </div>
-                        </form>
 
-                        <!-- Waiting / connecting -->
-                        <div class="loading-state inline hidden" id="loadingState">
-                            <div class="spinner"></div>
-                            <p id="loadingText">Connecting...</p>
-                            <p class="loading-sub">A browser window will open if your portal uses SSO / SAML.</p>
-                            <button type="button" class="btn btn-secondary btn-sm" onclick="handleDisconnect()">
-                                Cancel
+                            <!-- Interactive prompt (username/password) -->
+                            <div class="prompt-box hidden" id="promptBox">
+                                <div class="prompt-header">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width: 20px; height: 20px;">
+                                        <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/>
+                                        <circle cx="12" cy="7" r="4"/>
+                                    </svg>
+                                    <label id="promptLabel">Username:</label>
+                                </div>
+                                <form onsubmit="event.preventDefault(); submitPrompt();">
+                                    <input type="text" id="promptInput" autocomplete="off" required>
+                                    <button type="submit" class="btn btn-primary">Submit</button>
+                                </form>
+                            </div>
+                        </div>
+
+                        <!-- WireGuard Mode Section -->
+                        <div id="wgSection" class="hidden">
+                            <div class="portal-selector" id="wgSelector">
+                                <div class="portal-select-row">
+                                    <select id="wgProfileDropdown" onchange="onWgSelectChange()">
+                                        <option value="">-- Select WireGuard Profile --</option>
+                                    </select>
+                                    <button class="btn btn-secondary btn-icon" onclick="openWgManager()" title="Manage WireGuard Profiles">
+                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                            <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
+                                            <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
+                                        </svg>
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div class="wg-stats-grid hidden" id="wgStatsGrid">
+                                <div class="wg-stat-item">
+                                    <span class="wg-stat-label">Address</span>
+                                    <span class="wg-stat-value" id="wgStatAddress">-</span>
+                                </div>
+                                <div class="wg-stat-item">
+                                    <span class="wg-stat-label">Endpoint</span>
+                                    <span class="wg-stat-value" id="wgStatEndpoint">-</span>
+                                </div>
+                                <div class="wg-stat-item">
+                                    <span class="wg-stat-label">Handshake</span>
+                                    <span class="wg-stat-value" id="wgStatHandshake">Pending</span>
+                                </div>
+                                <div class="wg-stat-item">
+                                    <span class="wg-stat-label">Transfer</span>
+                                    <span class="wg-stat-value" id="wgStatTransfer">↓ 0 B / ↑ 0 B</span>
+                                </div>
+                            </div>
+
+                            <button class="btn btn-primary connect-btn-large" id="wgMainActionBtn" onclick="startWgConnection()">
+                                Connect WireGuard
                             </button>
                         </div>
-
-                        <!-- Interactive prompt (username/password) -->
-                        <div class="prompt-box hidden" id="promptBox">
-                            <div class="prompt-header">
-                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width: 20px; height: 20px;">
-                                    <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/>
-                                    <circle cx="12" cy="7" r="4"/>
-                                </svg>
-                                <label id="promptLabel">Username:</label>
-                            </div>
-                            <form onsubmit="event.preventDefault(); submitPrompt();">
-                                <input type="text" id="promptInput" autocomplete="off" required>
-                                <button type="submit" class="btn btn-primary">Submit</button>
-                            </form>
-                        </div>
                     </div>
 
-                    <!-- OpenConnect Warning -->
-                    <div class="warning-box hidden" id="openconnectWarning">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
-                            <line x1="12" y1="9" x2="12" y2="13"/>
-                            <line x1="12" y1="17" x2="12.01" y2="17"/>
-                        </svg>
-                        <div>
-                            <strong>gpclient / openconnect not found</strong>
-                            <p>Install GlobalProtect-openconnect and OpenConnect before connecting.</p>
-                        </div>
-                    </div>
+                    <!-- Mode-scoped Tool Warning -->
+                    <div class="warning-box hidden" id="toolWarning"></div>
                 </div>
             </div>
 
@@ -180,16 +227,24 @@
                 <div class="settings-container">
                     <div class="setting-item">
                         <div class="setting-info">
-                            <h3>VPN Tools</h3>
-                            <p id="openconnectStatus">Checking...</p>
+                            <h3>GlobalProtect Tools</h3>
+                            <p id="gpToolsStatus">Checking...</p>
                         </div>
-                        <span class="badge" id="openconnectBadge">Unknown</span>
+                        <span class="badge" id="gpToolsBadge">Unknown</span>
+                    </div>
+
+                    <div class="setting-item">
+                        <div class="setting-info">
+                            <h3>WireGuard Tools</h3>
+                            <p id="wgToolsStatus">Checking...</p>
+                        </div>
+                        <span class="badge" id="wgToolsBadge">Unknown</span>
                     </div>
 
                     <div class="setting-item">
                         <div class="setting-info">
                             <h3>Auto-refresh</h3>
-                            <p>Automatically refresh connection status every 2 seconds</p>
+                            <p>Automatically refresh connection status every second</p>
                         </div>
                         <label class="toggle">
                             <input type="checkbox" id="autoRefresh" checked>
@@ -200,7 +255,7 @@
                     <div class="setting-item">
                         <div class="setting-info">
                             <h3>Recent Portals</h3>
-                            <p>Your recently used portal addresses</p>
+                            <p>Your recently used GlobalProtect portal addresses</p>
                         </div>
                         <div id="recentPortals" style="font-size: 13px; color: var(--text-secondary); text-align: right;">None</div>
                     </div>
@@ -208,8 +263,8 @@
                     <div class="setting-item warning">
                         <div class="setting-info">
                             <h3>Passwordless sudo required</h3>
-                            <p>Add this to <code>/etc/sudoers.d/gpclient</code> so the UI can start the VPN:</p>
-                            <pre><code>%sudo ALL=(ALL) NOPASSWD: /usr/bin/gpclient, /usr/bin/gpauth, /usr/sbin/openconnect</code></pre>
+                            <p>Add this to <code>/etc/sudoers.d/globalprotect-openconnect</code> (or run <code>./setup.sh</code>):</p>
+                            <pre><code>%sudo ALL=(ALL) NOPASSWD: /usr/sbin/openconnect, /usr/bin/gpclient, /usr/bin/gpauth, /usr/bin/wg-quick, /usr/bin/wg</code></pre>
                         </div>
                     </div>
                 </div>
@@ -243,6 +298,41 @@
                 <div class="portal-list-header">Saved Portals</div>
                 <div class="portal-list" id="portalList">
                     <div class="empty-state">No saved portals yet.</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- WireGuard Profile Manager Modal -->
+    <div class="modal-overlay hidden" id="wgManagerModal">
+        <div class="modal">
+            <div class="modal-header">
+                <h2>Manage WireGuard Profiles</h2>
+                <button class="btn-icon close-btn" onclick="closeWgManager()">&times;</button>
+            </div>
+            <div class="modal-body">
+                <form class="portal-form" onsubmit="event.preventDefault(); importWgProfile();">
+                    <div class="form-group">
+                        <label for="wgProfileName">Profile Name (optional — defaults to filename)</label>
+                        <input type="text" id="wgProfileName" placeholder="e.g. Home WireGuard" autocomplete="off">
+                    </div>
+                    <div class="form-group">
+                        <label for="wgFileInput">Import <code>.conf</code> File</label>
+                        <input type="file" id="wgFileInput" class="wg-file-input" accept=".conf,text/plain" onchange="onWgFileSelected(event)">
+                    </div>
+                    <div class="form-group">
+                        <label for="wgConfigText">Or Paste <code>.conf</code> Content</label>
+                        <textarea id="wgConfigText" rows="6" placeholder="[Interface]&#10;PrivateKey = ...&#10;&#10;[Peer]&#10;PublicKey = ..." spellcheck="false"></textarea>
+                    </div>
+                    <div class="form-actions">
+                        <button type="button" class="btn btn-secondary btn-sm" onclick="resetWgForm()">Clear</button>
+                        <button type="submit" class="btn btn-primary btn-sm" id="wgImportBtn">Import Profile</button>
+                    </div>
+                </form>
+
+                <div class="portal-list-header">Saved WireGuard Profiles</div>
+                <div class="portal-list" id="wgProfileList">
+                    <div class="empty-state">No saved WireGuard profiles yet.</div>
                 </div>
             </div>
         </div>
