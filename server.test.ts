@@ -7,6 +7,7 @@ const TEST_DB = path.join(import.meta.dir, 'test_portals.db');
 const TEST_URL = 'http://localhost:5001';
 
 let testServer: any;
+let serverMod: any;
 let httpServer: any;
 
 // Set test environment before importing
@@ -28,8 +29,8 @@ beforeAll(async () => {
   if (fs.existsSync(TEST_DB)) fs.unlinkSync(TEST_DB);
 
   // Import server
-  const server = await import('./server.ts');
-  testServer = server.default;
+  serverMod = await import('./server.ts');
+  testServer = serverMod.default;
 
   // Start server on port 5001 for testing
   httpServer = Bun.serve({
@@ -222,5 +223,180 @@ describe('WireGuard Profiles API', () => {
 
     const missingRes = await fetch(`${TEST_URL}/api/wg/profiles/${createdId}`, { method: 'DELETE' });
     expect(missingRes.status).toBe(404);
+  });
+});
+
+describe('Dual-Mode VPN State & WireGuard Control', () => {
+  let profileA: any;
+  let profileB: any;
+
+  const createProfile = async (name: string) => {
+    const res = await fetch(`${TEST_URL}/api/wg/profiles`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, config: VALID_WG_CONF }),
+    });
+    const data = await res.json() as any;
+    return data.profile;
+  };
+
+  it('should expose dual tool readiness on /api/check_tools and /api/check_openconnect', async () => {
+    serverMod.setWgBackendForTest({
+      checkTools: () => ({ installed: true, wg: true, wg_quick: true, sudo_ok: true }),
+    });
+
+    const toolsRes = await fetch(`${TEST_URL}/api/check_tools`);
+    expect(toolsRes.status).toBe(200);
+    const toolsData = await toolsRes.json() as any;
+    expect(toolsData.globalprotect).toBeDefined();
+    expect(toolsData.wireguard).toEqual({ installed: true, wg: true, wg_quick: true, sudo_ok: true });
+
+    const legacyRes = await fetch(`${TEST_URL}/api/check_openconnect`);
+    expect(legacyRes.status).toBe(200);
+    const legacyData = await legacyRes.json() as any;
+    expect(typeof legacyData.installed).toBe('boolean');
+    expect(typeof legacyData.sudo_ok).toBe('boolean');
+    expect(legacyData.wireguard).toEqual({ installed: true, wg: true, wg_quick: true, sudo_ok: true });
+  });
+
+  it('should connect WireGuard profile, expose live stats, block active delete with 409, auto-switch, and disconnect', async () => {
+    serverMod.resetVpnStateForTest();
+    profileA = await createProfile('WG Alpha');
+    profileB = await createProfile('WG Beta');
+
+    const calls: Array<{ action: string; iface: string }> = [];
+    serverMod.setWgBackendForTest({
+      checkTools: () => ({ installed: true, wg: true, wg_quick: true, sudo_ok: true }),
+      runWgQuick: async (action: 'up' | 'down', iface: string) => {
+        calls.push({ action, iface });
+        return { ok: true, exitCode: 0 };
+      },
+      getStats: () => ({
+        active: true,
+        stats: { endpoint: 'vpn.example.com:51820', latestHandshake: 1700000100, rxBytes: 2048, txBytes: 1024 },
+      }),
+    });
+
+    // Connect profile A
+    const connRes = await fetch(`${TEST_URL}/api/wg/connect`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: profileA.id }),
+    });
+    expect(connRes.status).toBe(200);
+    const connData = await connRes.json() as any;
+    expect(connData.success).toBe(true);
+    expect(connData.profile.id).toBe(profileA.id);
+
+    // Status reflects connected WG + live stats
+    const statusRes = await fetch(`${TEST_URL}/api/status`);
+    const statusData = await statusRes.json() as any;
+    expect(statusData.connected).toBe(true);
+    expect(statusData.status).toBe('connected');
+    expect(statusData.mode).toBe('wireguard');
+    expect(statusData.wgProfile.id).toBe(profileA.id);
+    expect(statusData.wgStats.rxBytes).toBe(2048);
+    expect(statusData.wgStats.txBytes).toBe(1024);
+
+    // Deleting active profile returns 409 and keeps profile
+    const delActiveRes = await fetch(`${TEST_URL}/api/wg/profiles/${profileA.id}`, { method: 'DELETE' });
+    expect(delActiveRes.status).toBe(409);
+
+    // Connecting profile B auto-disconnects profile A first
+    const switchRes = await fetch(`${TEST_URL}/api/wg/connect`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: profileB.id }),
+    });
+    expect(switchRes.status).toBe(200);
+    expect(calls).toEqual([
+      { action: 'up', iface: profileA.interface_name },
+      { action: 'down', iface: profileA.interface_name },
+      { action: 'up', iface: profileB.interface_name },
+    ]);
+
+    const statusB = await (await fetch(`${TEST_URL}/api/status`)).json() as any;
+    expect(statusB.wgProfile.id).toBe(profileB.id);
+
+    // Disconnect tears down profile B
+    const discRes = await fetch(`${TEST_URL}/api/disconnect`, { method: 'POST' });
+    expect(discRes.status).toBe(200);
+    expect(calls[calls.length - 1]).toEqual({ action: 'down', iface: profileB.interface_name });
+
+    const statusOff = await (await fetch(`${TEST_URL}/api/status`)).json() as any;
+    expect(statusOff.connected).toBe(false);
+    expect(statusOff.status).toBe('disconnected');
+    expect(statusOff.mode).toBeNull();
+    expect(statusOff.wgProfile).toBeNull();
+    expect(statusOff.wgStats).toBeNull();
+  });
+
+  it('should self-heal status when WireGuard interface goes down externally', async () => {
+    serverMod.resetVpnStateForTest();
+    let interfaceUp = true;
+    serverMod.setWgBackendForTest({
+      checkTools: () => ({ installed: true, wg: true, wg_quick: true, sudo_ok: true }),
+      runWgQuick: async () => ({ ok: true, exitCode: 0 }),
+      getStats: () =>
+        interfaceUp
+          ? { active: true, stats: { endpoint: 'vpn.example.com:51820', latestHandshake: 1700000100, rxBytes: 100, txBytes: 50 } }
+          : { active: false, stats: null },
+    });
+
+    await fetch(`${TEST_URL}/api/wg/connect`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: profileA.id }),
+    });
+
+    // Simulate external teardown before status poll
+    interfaceUp = false;
+    const statusData = await (await fetch(`${TEST_URL}/api/status`)).json() as any;
+    expect(statusData.connected).toBe(false);
+    expect(statusData.status).toBe('disconnected');
+    expect(statusData.mode).toBeNull();
+    expect(statusData.wgProfile).toBeNull();
+    expect(statusData.wgStats).toBeNull();
+    expect(statusData.log.some((l: any) => l.level === 'warning')).toBe(true);
+  });
+
+  it('should recover an already-active WireGuard tunnel on startup', async () => {
+    serverMod.resetVpnStateForTest();
+    serverMod.setWgBackendForTest({
+      listInterfaces: () => [profileA.interface_name],
+      getStats: () => ({
+        active: true,
+        stats: { endpoint: 'vpn.example.com:51820', latestHandshake: 1700000200, rxBytes: 500, txBytes: 300 },
+      }),
+    });
+
+    serverMod.recoverActiveWgTunnel();
+
+    const statusData = await (await fetch(`${TEST_URL}/api/status`)).json() as any;
+    expect(statusData.connected).toBe(true);
+    expect(statusData.status).toBe('connected');
+    expect(statusData.mode).toBe('wireguard');
+    expect(statusData.wgProfile.id).toBe(profileA.id);
+  });
+
+  it('should reject WireGuard connect when passwordless sudo is not configured', async () => {
+    serverMod.resetVpnStateForTest();
+    serverMod.setWgBackendForTest({
+      checkTools: () => ({ installed: true, wg: true, wg_quick: true, sudo_ok: false }),
+    });
+
+    const res = await fetch(`${TEST_URL}/api/wg/connect`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: profileA.id }),
+    });
+    const data = await res.json() as any;
+    expect(data.success).toBe(false);
+    expect(data.message).toMatch(/sudo/i);
+
+    const statusData = await (await fetch(`${TEST_URL}/api/status`)).json() as any;
+    expect(statusData.status).toBe('disconnected');
+
+    serverMod.setWgBackendForTest(null);
   });
 });

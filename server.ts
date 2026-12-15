@@ -19,9 +19,15 @@ import { promisify } from 'util';
 import * as fs from 'fs';
 import * as path from 'path';
 import {
+  checkWireguardTools,
   deriveProfileName,
   generateInterfaceName,
+  getWgStats,
+  listActiveWgInterfaces,
   parseWgConfig,
+  runWgQuick,
+  type WGStats,
+  type WGToolsStatus,
 } from './wireguard';
 
 const app = new Hono();
@@ -70,6 +76,28 @@ const WG_PROFILE_SELECT =
 initDb();
 
 // VPN state management
+export type VPNMode = 'globalprotect' | 'wireguard';
+
+export interface WgBackend {
+  checkTools: typeof checkWireguardTools;
+  runWgQuick: typeof runWgQuick;
+  getStats: typeof getWgStats;
+  listInterfaces: typeof listActiveWgInterfaces;
+}
+
+const defaultWgBackend: WgBackend = {
+  checkTools: checkWireguardTools,
+  runWgQuick,
+  getStats: getWgStats,
+  listInterfaces: listActiveWgInterfaces,
+};
+
+let wgBackend: WgBackend = { ...defaultWgBackend };
+
+export function setWgBackendForTest(overrides: Partial<WgBackend> | null): void {
+  wgBackend = overrides ? { ...defaultWgBackend, ...overrides } : { ...defaultWgBackend };
+}
+
 interface Prompt {
   text: string;
   type: 'text' | 'password';
@@ -84,7 +112,13 @@ interface LogEntry {
 interface VPNState {
   connected: boolean;
   status: 'disconnected' | 'connecting' | 'connected';
+  mode: VPNMode | null;
   portal: string | null;
+  wgProfile: WGProfileSummary | null;
+  wgStats: WGStats | null;
+  wgConfigContent: string | null;
+  wgStatsUpdatedAt: number;
+  transitioning: boolean;
   process: ReturnType<typeof Bun.spawn> | null;
   terminal: InstanceType<typeof Bun.Terminal> | null;
   prompt: Prompt | null;
@@ -94,12 +128,121 @@ interface VPNState {
 const vpnState: VPNState = {
   connected: false,
   status: 'disconnected',
+  mode: null,
   portal: null,
+  wgProfile: null,
+  wgStats: null,
+  wgConfigContent: null,
+  wgStatsUpdatedAt: 0,
+  transitioning: false,
   process: null,
   terminal: null,
   prompt: null,
   log: [],
 };
+
+export function resetVpnStateForTest(): void {
+  vpnState.connected = false;
+  vpnState.status = 'disconnected';
+  vpnState.mode = null;
+  vpnState.portal = null;
+  vpnState.wgProfile = null;
+  vpnState.wgStats = null;
+  vpnState.wgConfigContent = null;
+  vpnState.wgStatsUpdatedAt = 0;
+  vpnState.transitioning = false;
+  vpnState.process = null;
+  vpnState.terminal = null;
+  vpnState.prompt = null;
+  vpnState.log = [];
+}
+
+function clearVpnConnectionState(): void {
+  vpnState.connected = false;
+  vpnState.status = 'disconnected';
+  vpnState.mode = null;
+  vpnState.wgProfile = null;
+  vpnState.wgStats = null;
+  vpnState.wgConfigContent = null;
+  vpnState.wgStatsUpdatedAt = 0;
+  vpnState.process = null;
+  vpnState.terminal = null;
+  vpnState.prompt = null;
+}
+
+async function disconnectActiveVpn(): Promise<{ ok: boolean; error?: string }> {
+  if (vpnState.mode === 'wireguard' && vpnState.wgProfile) {
+    const iface = vpnState.wgProfile.interface_name;
+    let configContent = vpnState.wgConfigContent;
+    if (!configContent) {
+      const row = db
+        .query('SELECT config_content FROM wg_profiles WHERE id = ?')
+        .get(vpnState.wgProfile.id) as { config_content: string } | null;
+      configContent = row?.config_content || null;
+    }
+
+    if (configContent) {
+      const res = await wgBackend.runWgQuick('down', iface, configContent, logMessage);
+      if (!res.ok) {
+        return { ok: false, error: res.error || 'Failed to bring down WireGuard interface' };
+      }
+    }
+
+    clearVpnConnectionState();
+    logMessage('WireGuard VPN disconnected', 'info');
+    return { ok: true };
+  }
+
+  if (vpnState.mode === 'globalprotect' || vpnState.process !== null) {
+    try {
+      Bun.spawnSync(['sudo', '-n', 'gpclient', 'disconnect'], { timeout: 15000 });
+    } catch {}
+
+    if (vpnState.process?.pid) {
+      try {
+        Bun.spawnSync(['kill', '-15', String(vpnState.process.pid)]);
+        await new Promise((r) => setTimeout(r, 200));
+        if (vpnState.process?.pid) {
+          Bun.spawnSync(['kill', '-9', String(vpnState.process.pid)]);
+        }
+      } catch {}
+    }
+
+    clearVpnConnectionState();
+    logMessage('VPN disconnected', 'info');
+    return { ok: true };
+  }
+
+  clearVpnConnectionState();
+  return { ok: true };
+}
+
+export function recoverActiveWgTunnel(): void {
+  const activeInterfaces = wgBackend.listInterfaces();
+  if (!activeInterfaces.length) return;
+
+  for (const iface of activeInterfaces) {
+    const row = db
+      .query(
+        'SELECT id, name, interface_name, config_content, address, endpoint, dns, created_at FROM wg_profiles WHERE interface_name = ?'
+      )
+      .get(iface) as (WGProfileSummary & { config_content: string }) | null;
+
+    if (row) {
+      const { config_content, ...summary } = row;
+      vpnState.mode = 'wireguard';
+      vpnState.connected = true;
+      vpnState.status = 'connected';
+      vpnState.portal = null;
+      vpnState.wgProfile = summary;
+      vpnState.wgConfigContent = config_content;
+      vpnState.wgStats = null;
+      vpnState.wgStatsUpdatedAt = 0;
+      logMessage(`Recovered active WireGuard tunnel: ${summary.name} (${summary.interface_name})`, 'success');
+      return;
+    }
+  }
+}
 
 const ANSI_RE = /\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07|\r/g;
 
@@ -210,27 +353,28 @@ function runGpclient(portal: string) {
       // Wait for process exit
       const exitCode = await proc.exited;
 
-      if (vpnState.status !== 'connected') {
-        if (exitCode !== 0) {
-          logMessage(`gpclient exited with code ${exitCode}`, 'error');
-          logMessage('Check the Logs tab for details. Common issues: missing sudoers rule, wrong portal address, or the portal rejected the login.', 'error');
+      // Only clear state if this process is still the active GP session
+      if (vpnState.process === proc) {
+        if (vpnState.status !== 'connected') {
+          if (exitCode !== 0) {
+            logMessage(`gpclient exited with code ${exitCode}`, 'error');
+            logMessage('Check the Logs tab for details. Common issues: missing sudoers rule, wrong portal address, or the portal rejected the login.', 'error');
+          } else {
+            logMessage('gpclient exited', 'info');
+          }
         } else {
-          logMessage('gpclient exited', 'info');
+          logMessage('gpclient process ended, VPN is down', 'warning');
         }
-      } else {
-        logMessage('gpclient process ended, VPN is down', 'warning');
-      }
 
-      vpnState.connected = false;
-      vpnState.status = 'disconnected';
-      vpnState.process = null;
-      vpnState.terminal = null;
-      vpnState.prompt = null;
+        clearVpnConnectionState();
+      }
 
       resolve();
     } catch (e) {
       logMessage(`Failed to launch gpclient: ${e}`, 'error');
-      vpnState.status = 'disconnected';
+      if (vpnState.mode === 'globalprotect') {
+        clearVpnConnectionState();
+      }
       resolve();
     }
   });
@@ -406,7 +550,10 @@ app.put('/api/wg/profiles/:id', async (c) => {
       if ((result.changes ?? 0) === 0) {
         return c.json({ success: false, message: 'WireGuard profile not found' }, 404);
       }
-      const row = db.query(`${WG_PROFILE_SELECT} WHERE id = ?`).get(id);
+      const row = db.query(`${WG_PROFILE_SELECT} WHERE id = ?`).get(id) as WGProfileSummary;
+      if (vpnState.wgProfile && vpnState.wgProfile.id === id) {
+        vpnState.wgProfile = row;
+      }
       return c.json({ success: true, profile: row });
     } catch (e) {
       if (String(e).includes('UNIQUE')) {
@@ -426,6 +573,13 @@ app.delete('/api/wg/profiles/:id', (c) => {
     if (!Number.isFinite(id)) {
       return c.json({ success: false, message: 'Invalid profile ID' }, 400);
     }
+    if (
+      vpnState.mode === 'wireguard' &&
+      vpnState.wgProfile?.id === id &&
+      vpnState.status !== 'disconnected'
+    ) {
+      return c.json({ success: false, message: 'Disconnect this profile before deleting' }, 409);
+    }
     const result = db.query('DELETE FROM wg_profiles WHERE id = ?').run(id);
     if ((result.changes ?? 0) === 0) {
       return c.json({ success: false, message: 'WireGuard profile not found' }, 404);
@@ -436,21 +590,121 @@ app.delete('/api/wg/profiles/:id', (c) => {
   }
 });
 
-// API: Check tools
-app.get('/api/check_openconnect', async (c) => {
+async function buildToolsStatus() {
   const gpclientOk = Bun.spawnSync(['which', 'gpclient']).success;
   const openconnectOk = Bun.spawnSync(['which', 'openconnect']).success;
-  const sudoOk = await sudoGpclientWorks();
+  const gpSudoOk = await sudoGpclientWorks();
+  const wgTools: WGToolsStatus = wgBackend.checkTools();
 
-  return c.json({
+  const globalprotect = {
     installed: gpclientOk && openconnectOk,
     gpclient: gpclientOk,
     openconnect: openconnectOk,
-    sudo_ok: sudoOk,
-  });
+    sudo_ok: gpSudoOk,
+  };
+
+  return {
+    ...globalprotect,
+    globalprotect,
+    wireguard: wgTools,
+  };
+}
+
+// API: Check tools (legacy + unified)
+app.get('/api/check_openconnect', async (c) => {
+  return c.json(await buildToolsStatus());
 });
 
-// API: Connect
+app.get('/api/check_tools', async (c) => {
+  return c.json(await buildToolsStatus());
+});
+
+// API: Connect WireGuard
+app.post('/api/wg/connect', async (c) => {
+  try {
+    const data = await c.req.json();
+    const id = Number(data.id);
+
+    if (!Number.isInteger(id) || id <= 0) {
+      return c.json({ success: false, message: 'WireGuard profile ID is required' }, 400);
+    }
+
+    if (vpnState.transitioning) {
+      return c.json({ success: false, message: 'Connection change already in progress' }, 409);
+    }
+
+    const row = db
+      .query(
+        'SELECT id, name, interface_name, config_content, address, endpoint, dns, created_at FROM wg_profiles WHERE id = ?'
+      )
+      .get(id) as (WGProfileSummary & { config_content: string }) | null;
+
+    if (!row) {
+      return c.json({ success: false, message: 'WireGuard profile not found' }, 404);
+    }
+
+    const wgTools = wgBackend.checkTools();
+    if (!wgTools.installed) {
+      return c.json({
+        success: false,
+        message: 'WireGuard tools (wg / wg-quick) are not installed. Run ./setup.sh or install wireguard-tools.',
+      });
+    }
+    if (!wgTools.sudo_ok) {
+      return c.json({
+        success: false,
+        message:
+          'Passwordless sudo for WireGuard is not configured. Run ./setup.sh or add /usr/bin/wg-quick, /usr/bin/wg to /etc/sudoers.d/globalprotect-openconnect.',
+      });
+    }
+
+    vpnState.transitioning = true;
+    try {
+      if (vpnState.status !== 'disconnected') {
+        logMessage(`Switching VPN: disconnecting active ${vpnState.mode || 'VPN'} connection...`, 'info');
+        const disc = await disconnectActiveVpn();
+        if (!disc.ok) {
+          return c.json(
+            { success: false, message: disc.error || 'Failed to disconnect active VPN before switching' },
+            500
+          );
+        }
+      }
+
+      const { config_content, ...summary } = row;
+      vpnState.log = [];
+      vpnState.mode = 'wireguard';
+      vpnState.status = 'connecting';
+      vpnState.connected = false;
+      vpnState.portal = null;
+      vpnState.prompt = null;
+      vpnState.wgProfile = summary;
+      vpnState.wgConfigContent = config_content;
+      vpnState.wgStats = null;
+      vpnState.wgStatsUpdatedAt = 0;
+
+      const res = await wgBackend.runWgQuick('up', summary.interface_name, config_content, logMessage);
+      if (!res.ok) {
+        clearVpnConnectionState();
+        return c.json({ success: false, message: res.error || 'Failed to start WireGuard tunnel' }, 500);
+      }
+
+      vpnState.connected = true;
+      vpnState.status = 'connected';
+      vpnState.wgStats = null;
+      vpnState.wgStatsUpdatedAt = 0;
+      logMessage(`WireGuard tunnel is up: ${summary.name}`, 'success');
+
+      return c.json({ success: true, profile: summary });
+    } finally {
+      vpnState.transitioning = false;
+    }
+  } catch (e) {
+    return c.json({ success: false, message: String(e) }, 500);
+  }
+});
+
+// API: Connect (GlobalProtect)
 app.post('/api/connect', async (c) => {
   try {
     const data = await c.req.json();
@@ -460,31 +714,49 @@ app.post('/api/connect', async (c) => {
       return c.json({ success: false, message: 'Portal address is required' });
     }
 
-    const normalizedPortal = normalizeUrl(portal);
-    vpnState.portal = normalizedPortal;
-
-    if (vpnState.process !== null) {
-      return c.json({
-        success: false,
-        message: 'A connection attempt is already in progress',
-      });
+    if (vpnState.transitioning) {
+      return c.json({ success: false, message: 'Connection change already in progress' }, 409);
     }
 
     if (!(await sudoGpclientWorks())) {
       return c.json({
         success: false,
         message:
-          'Passwordless sudo for gpclient is not configured. Run once in a terminal: echo "%sudo ALL=(ALL) NOPASSWD: /usr/sbin/openconnect, /usr/bin/gpclient, /usr/bin/gpauth" | sudo tee /etc/sudoers.d/globalprotect-openconnect',
+          'Passwordless sudo for gpclient is not configured. Run once in a terminal: echo "%sudo ALL=(ALL) NOPASSWD: /usr/sbin/openconnect, /usr/bin/gpclient, /usr/bin/gpauth, /usr/bin/wg-quick, /usr/bin/wg" | sudo tee /etc/sudoers.d/globalprotect-openconnect',
       });
     }
 
-    vpnState.log = [];
-    vpnState.status = 'connecting';
-    vpnState.connected = false;
-    vpnState.prompt = null;
+    const normalizedPortal = normalizeUrl(portal);
 
-    // Start connection in background
-    runGpclient(normalizedPortal);
+    vpnState.transitioning = true;
+    try {
+      if (vpnState.status !== 'disconnected') {
+        logMessage(`Switching VPN: disconnecting active ${vpnState.mode || 'VPN'} connection...`, 'info');
+        const disc = await disconnectActiveVpn();
+        if (!disc.ok) {
+          return c.json(
+            { success: false, message: disc.error || 'Failed to disconnect active VPN before switching' },
+            500
+          );
+        }
+      }
+
+      vpnState.log = [];
+      vpnState.mode = 'globalprotect';
+      vpnState.portal = normalizedPortal;
+      vpnState.wgProfile = null;
+      vpnState.wgStats = null;
+      vpnState.wgConfigContent = null;
+      vpnState.wgStatsUpdatedAt = 0;
+      vpnState.status = 'connecting';
+      vpnState.connected = false;
+      vpnState.prompt = null;
+
+      // Start connection in background
+      runGpclient(normalizedPortal);
+    } finally {
+      vpnState.transitioning = false;
+    }
 
     return c.json({
       success: true,
@@ -516,36 +788,22 @@ app.post('/api/respond_prompt', async (c) => {
   }
 });
 
-// API: Disconnect
+// API: Disconnect (unified GP + WireGuard)
 app.post('/api/disconnect', async (c) => {
   try {
-    // Try to disconnect gracefully
-    try {
-      Bun.spawnSync(['sudo', '-n', 'gpclient', 'disconnect'], { timeout: 15000 });
-    } catch {}
-
-    // Kill process if still running
-    if (vpnState.process) {
-      if (vpnState.process.pid) {
-        try {
-          Bun.spawnSync(['kill', '-15', String(vpnState.process.pid)]);
-          // Give it time to shut down
-          await new Promise((r) => setTimeout(r, 200));
-          if (vpnState.process.pid) {
-            Bun.spawnSync(['kill', '-9', String(vpnState.process.pid)]);
-          }
-        } catch {}
-      }
+    if (vpnState.transitioning) {
+      return c.json({ success: false, message: 'Connection change already in progress' }, 409);
     }
-
-    vpnState.connected = false;
-    vpnState.status = 'disconnected';
-    vpnState.process = null;
-    vpnState.terminal = null;
-    vpnState.prompt = null;
-
-    logMessage('VPN disconnected', 'info');
-    return c.json({ success: true });
+    vpnState.transitioning = true;
+    try {
+      const res = await disconnectActiveVpn();
+      if (!res.ok) {
+        return c.json({ success: false, message: res.error || 'Disconnect failed' }, 500);
+      }
+      return c.json({ success: true });
+    } finally {
+      vpnState.transitioning = false;
+    }
   } catch (e) {
     return c.json({ success: false, message: String(e) }, 500);
   }
@@ -553,15 +811,39 @@ app.post('/api/disconnect', async (c) => {
 
 // API: Status
 app.get('/api/status', (c) => {
-  // Self-heal: if process died but UI thinks we're connected
-  if (vpnState.process === null && vpnState.status !== 'disconnected' && !vpnState.connected) {
-    vpnState.status = 'disconnected';
+  // Self-heal GlobalProtect: if process died while connecting
+  if (
+    vpnState.mode === 'globalprotect' &&
+    vpnState.process === null &&
+    vpnState.status !== 'disconnected' &&
+    !vpnState.connected
+  ) {
+    clearVpnConnectionState();
+  }
+
+  // Refresh live WireGuard stats & self-heal if interface disappeared externally
+  if (vpnState.mode === 'wireguard' && vpnState.connected && vpnState.wgProfile && !vpnState.transitioning) {
+    const now = Date.now();
+    if (vpnState.wgStats === null || now - vpnState.wgStatsUpdatedAt >= 1000) {
+      const res = wgBackend.getStats(vpnState.wgProfile.interface_name);
+      if (!res.active) {
+        const downName = vpnState.wgProfile.name;
+        clearVpnConnectionState();
+        logMessage(`WireGuard interface went down externally (${downName})`, 'warning');
+      } else {
+        vpnState.wgStats = res.stats;
+        vpnState.wgStatsUpdatedAt = now;
+      }
+    }
   }
 
   return c.json({
     connected: vpnState.connected,
     status: vpnState.status,
+    mode: vpnState.mode,
     portal: vpnState.portal,
+    wgProfile: vpnState.wgProfile,
+    wgStats: vpnState.wgStats,
     prompt: vpnState.prompt,
     log: vpnState.log.slice(-100),
   });
@@ -573,15 +855,19 @@ app.post('/api/clear_logs', (c) => {
   return c.json({ success: true });
 });
 
+if (process.env.NODE_ENV !== 'test') {
+  recoverActiveWgTunnel();
+}
+
 // Print startup banner
 console.log('='.repeat(60));
-console.log('GP Connect - GlobalProtect VPN Client');
+console.log('GP Connect - Dual-Mode GlobalProtect & WireGuard Client');
 console.log('='.repeat(60));
 console.log('\nStarting web server on http://localhost:5000');
 console.log('\nOne-time system setup (if not done yet):');
 console.log('  ./setup.sh');
 console.log('  # or manually:');
-console.log('  echo "%sudo ALL=(ALL) NOPASSWD: /usr/sbin/openconnect, /usr/bin/gpclient, /usr/bin/gpauth" | sudo tee /etc/sudoers.d/globalprotect-openconnect');
+console.log('  echo "%sudo ALL=(ALL) NOPASSWD: /usr/sbin/openconnect, /usr/bin/gpclient, /usr/bin/gpauth, /usr/bin/wg-quick, /usr/bin/wg" | sudo tee /etc/sudoers.d/globalprotect-openconnect');
 console.log('\nPress Ctrl+C to stop the server');
 console.log('='.repeat(60));
 
