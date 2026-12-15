@@ -1,6 +1,6 @@
-# GP Connect - GlobalProtect VPN Client
+# GP Connect - Dual-Mode GlobalProtect & WireGuard VPN Client
 
-Web UI untuk **GlobalProtect VPN**, menggunakan `gpclient` (dari [yuezk/GlobalProtect-openconnect](https://github.com/yuezk/GlobalProtect-openconnect)) sebagai backend.
+Web UI untuk **GlobalProtect VPN** (`gpclient` dari [yuezk/GlobalProtect-openconnect](https://github.com/yuezk/GlobalProtect-openconnect)) dan **WireGuard VPN** (`wg-quick` / `wg`), dalam satu aplikasi dengan mode switcher.
 
 ## 🚀 Versi Baru: Bun Edition
 
@@ -17,19 +17,21 @@ Aplikasi ini telah di-rewrite menggunakan **Bun** (runtime JavaScript yang super
 
 ## Fitur
 
-✅ **Simple**: Hanya input URL portal (contoh: `xxx-xxx-xxx.com`)  
+✅ **Dual Mode (GlobalProtect & WireGuard)**: Ganti mode langsung dari halaman Connect (satu koneksi aktif pada satu waktu dengan auto-disconnect saat berpindah)  
+✅ **WireGuard `.conf` Import**: Upload file `.conf` atau paste isinya; config disimpan di SQLite (`portals.db`) tanpa menyimpan file `.conf` permanen di disk (file sementara `0600` di runtime dir hanya dibuat selama `wg-quick up/down` lalu langsung dihapus)  
+✅ **Live WireGuard Stats**: Menampilkan Address, Endpoint, Handshake terakhir, dan traffic Rx/Tx dari `wg show`  
+✅ **Simple GlobalProtect**: Hanya input URL portal (contoh: `xxx-xxx-xxx.com`)  
 ✅ **SAML/SSO Support**: Otomatis membuka browser untuk login SSO  
-✅ **Auto Gateway**: Memilih gateway secara otomatis  
-✅ **Session Caching**: Menyimpan login session untuk koneksi berikutnya  
-✅ **Real-time Logs**: Monitoring koneksi langsung dari browser  
+✅ **Auto Gateway & Session Caching**: Memilih gateway otomatis dan menyimpan session login  
+✅ **Real-time Logs**: Monitoring log koneksi GlobalProtect & WireGuard langsung dari browser  
 
 ## Requirements
 
 Aplikasi ini memerlukan:
 - **Bun** (runtime JavaScript - auto-install via setup script)
-- **gpclient** (sudah terinstall: `/usr/bin/gpclient`)
-- **openconnect** (sudah terinstall: `/usr/sbin/openconnect`)
-- **Passwordless sudo** untuk gpclient
+- **GlobalProtect mode**: `gpclient` (`/usr/bin/gpclient`) dan `openconnect` (`/usr/sbin/openconnect`)
+- **WireGuard mode**: `wireguard-tools` (`wg` & `wg-quick`)
+- **Passwordless sudo** untuk tool yang digunakan (bisa jalan salah satu mode saja jika tool mode lain belum terinstall)
 
 ## Setup (Satu kali saja)
 
@@ -42,9 +44,9 @@ cd ~/gp_connect
 
 Script ini akan:
 - Install Bun (jika belum ada)
-- Install openconnect
+- Install `openconnect` dan `wireguard-tools`
 - Install npm dependencies
-- Configure passwordless sudo
+- Configure passwordless sudo untuk GlobalProtect & WireGuard
 
 Atau manual:
 ```bash
@@ -54,22 +56,23 @@ curl -fsSL https://bun.sh/install | bash
 # Install dependencies
 bun install
 
-# Install openconnect
-sudo apt install openconnect
+# Install openconnect & wireguard-tools
+sudo apt install openconnect wireguard-tools
 ```
 
 ### 2. Configure Passwordless Sudo
 
-**PENTING**: Agar aplikasi bisa memulai VPN tanpa prompt password, jalankan:
+**PENTING**: Agar aplikasi bisa memulai VPN GlobalProtect dan WireGuard tanpa prompt password, jalankan:
 
 ```bash
-echo '%sudo ALL=(ALL) NOPASSWD: /usr/sbin/openconnect, /usr/bin/gpclient, /usr/bin/gpauth' | sudo tee /etc/sudoers.d/globalprotect-openconnect
+echo '%sudo ALL=(ALL) NOPASSWD: /usr/sbin/openconnect, /usr/bin/gpclient, /usr/bin/gpauth, /usr/bin/wg-quick, /usr/bin/wg' | sudo tee /etc/sudoers.d/globalprotect-openconnect
 sudo chmod 0440 /etc/sudoers.d/globalprotect-openconnect
 ```
 
 Verifikasi:
 ```bash
 sudo -n gpclient --version
+sudo -n wg --version
 ```
 
 Jika tidak ada error, setup berhasil!
@@ -94,18 +97,25 @@ Akses: **http://localhost:5000**
 
 ### 3. Connect ke VPN
 
-1. Klik tombol **"Connect VPN"**
-2. Masukkan portal address: `xxxx-xx-xx.com`
-3. Klik **"Connect"**
+Pilih mode **GlobalProtect** atau **WireGuard** menggunakan switcher di bagian atas kartu koneksi:
 
-**Untuk portal SAML/SSO** (seperti `xxxx-xx-xx.com`):
+#### Mode GlobalProtect
+1. Pilih portal tersimpan atau klik **"Connect VPN"** lalu masukkan portal address: `xxxx-xx-xx.com`
+2. Klik **"Connect"**
+
+**Untuk portal SAML/SSO**:
 - Browser akan otomatis terbuka
 - Login dengan kredensial SSO kamu
 - Setelah berhasil, tutup browser dan kembali ke aplikasi
-- VPN akan terkoneksi otomatis
 
 **Untuk portal Username/Password**:
 - Masukkan username dan password saat diminta
+
+#### Mode WireGuard
+1. Klik ikon kelola profil di sebelah dropdown untuk membuka **Manage WireGuard Profiles**
+2. Upload file `.conf` (atau paste isi `.conf`), beri nama profil, lalu klik **Import Profile**
+3. Pilih profil di dropdown lalu klik **"Connect WireGuard"**
+4. Saat berpindah ke mode/profil lain ketika VPN masih aktif, aplikasi otomatis memutus VPN lama sebelum menyambung yang baru
 
 ### 4. Disconnect
 
@@ -177,29 +187,31 @@ cat /etc/resolv.conf
 
 ```
 gp_connect/
-├── server.ts           # Backend Bun/Hono
-├── server.test.ts      # Test suite
+├── server.ts           # Backend Bun/Hono (GlobalProtect + WireGuard API)
+├── wireguard.ts        # Parser .conf, transient temp-file runner, wg show stats
+├── server.test.ts      # API & dual-mode state test suite
+├── wireguard.test.ts   # Unit tests untuk modul WireGuard
+├── frontend.test.ts    # Smoke tests untuk aset frontend
 ├── package.json        # Dependencies
-├── bun.lockb           # Lock file
+├── bun.lock            # Lock file
 ├── templates/
-│   └── index.html      # UI utama
+│   └── index.html      # UI utama (dual-mode)
 ├── static/
 │   ├── css/style.css   # Styling
 │   └── js/app.js       # Frontend logic
-├── run.sh             # Launch script
-├── setup.sh           # Setup script
-└── README.md          # File ini
+├── run.sh              # Launch script
+├── setup.sh            # Setup script (openconnect + wireguard-tools + sudoers)
+└── README.md           # File ini
 ```
 
 ## Technical Details
 
 - **Runtime**: Bun 1.4+
 - **Framework**: Hono (Express-like, but faster)
-- **Database**: Bun.sqlite (built-in)
+- **Database**: Bun.sqlite (built-in, menyimpan daftar portal & profil WireGuard)
 - **PTY**: Bun.Terminal for interactive gpclient
 - **Frontend**: Vanilla JavaScript + modern CSS
-- **VPN Protocol**: GlobalProtect (Palo Alto Networks)
-- **OpenConnect Version**: v9.12-3.3
+- **VPN Protocols**: GlobalProtect (Palo Alto Networks) & WireGuard (`wg-quick` / `wg`)
 
 ## Why Bun?
 

@@ -29,14 +29,15 @@ echo "   This requires sudo privileges."
 
 if command -v apt &> /dev/null; then
     sudo apt update
-    sudo apt install -y openconnect
+    sudo apt install -y openconnect wireguard-tools
 elif command -v dnf &> /dev/null; then
-    sudo dnf install -y openconnect
+    sudo dnf install -y openconnect wireguard-tools
 elif command -v pacman &> /dev/null; then
-    sudo pacman -S --noconfirm openconnect
+    sudo pacman -S --noconfirm openconnect wireguard-tools
 else
     echo "⚠️  Package manager not recognized. Please install manually:"
     echo "   - openconnect"
+    echo "   - wireguard-tools"
 fi
 
 # Install npm dependencies
@@ -48,21 +49,33 @@ else
     "$HOME/.bun/bin/bun" install
 fi
 
-# Check OpenConnect
+# Check OpenConnect & WireGuard tools
 if command -v openconnect &> /dev/null; then
-    echo "✅ OpenConnect installed: $(which openconnect)"
+    echo "✅ OpenConnect installed: $(command -v openconnect)"
 else
-    echo "⚠️  OpenConnect not found. VPN tunneling will not work."
+    echo "⚠️  OpenConnect not found. GlobalProtect tunneling will not work."
 fi
 
-# Setup passwordless sudo for gpclient and openconnect
+if command -v wg &> /dev/null && command -v wg-quick &> /dev/null; then
+    echo "✅ WireGuard tools installed: $(command -v wg), $(command -v wg-quick)"
+else
+    echo "⚠️  WireGuard tools (wg / wg-quick) not found. WireGuard mode will not work."
+fi
+
+# Setup passwordless sudo for GlobalProtect and WireGuard tools
 echo ""
-echo "🔐 Setting up passwordless sudo for GlobalProtect tools..."
+echo "🔐 Setting up passwordless sudo for GlobalProtect & WireGuard tools..."
 SUDOERS_FILE="/etc/sudoers.d/globalprotect-openconnect"
 
-echo "%sudo ALL=(ALL) NOPASSWD: /usr/sbin/openconnect, /usr/bin/gpclient, /usr/bin/gpauth" | sudo tee "$SUDOERS_FILE" > /dev/null
+OPENCONNECT_BIN="$(command -v openconnect || echo /usr/sbin/openconnect)"
+GPCLIENT_BIN="$(command -v gpclient || echo /usr/bin/gpclient)"
+GPAUTH_BIN="$(command -v gpauth || echo /usr/bin/gpauth)"
+WG_QUICK_BIN="$(command -v wg-quick || echo /usr/bin/wg-quick)"
+WG_BIN="$(command -v wg || echo /usr/bin/wg)"
+
+echo "%sudo ALL=(ALL) NOPASSWD: ${OPENCONNECT_BIN}, ${GPCLIENT_BIN}, ${GPAUTH_BIN}, ${WG_QUICK_BIN}, ${WG_BIN}" | sudo tee "$SUDOERS_FILE" > /dev/null
 sudo chmod 0440 "$SUDOERS_FILE"
-echo "✅ Sudoers rule configured."
+echo "✅ Sudoers rule configured at $SUDOERS_FILE."
 
 echo ""
 echo "=============================================="
