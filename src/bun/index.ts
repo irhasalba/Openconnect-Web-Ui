@@ -1,0 +1,231 @@
+import { BrowserView, BrowserWindow, Tray, type MenuItemConfig } from 'electrobun/bun';
+import type { GpConnectRPC } from '../shared/rpc';
+import { openDatabase } from './db';
+import { acquireSingleInstance } from './single-instance';
+import {
+  buildTrayState,
+  checkTrayWatcherAvailable,
+  DesktopLifecycleController,
+  type TrayAction,
+  type TrayAdapter,
+  type TrayMenuItem,
+  type WindowAdapter,
+} from './tray-controller';
+import { VpnService } from './vpn-service';
+
+const TRAY_ACTIONS = new Set<TrayAction>(['show', 'hide', 'disconnect', 'quit']);
+
+function toNativeMenuItems(items: TrayMenuItem[]): MenuItemConfig[] {
+  return items.map((item): MenuItemConfig => {
+    if (item.type === 'separator') {
+      return { type: 'separator' };
+    }
+    return {
+      type: 'normal',
+      label: item.label ?? '',
+      ...(item.action ? { action: item.action } : {}),
+      ...(item.enabled !== undefined ? { enabled: item.enabled } : {}),
+    };
+  });
+}
+
+function createAppTray(
+  initialSnapshot: ReturnType<VpnService['getStatusSnapshot']>,
+): {
+  tray: Tray | null;
+  trayAdapter: TrayAdapter | null;
+  trayAvailable: boolean;
+} {
+  if (!checkTrayWatcherAvailable()) {
+    return { tray: null, trayAdapter: null, trayAvailable: false };
+  }
+
+  try {
+    const initialRender = buildTrayState(initialSnapshot, true);
+    const tray = new Tray({
+      title: 'GP Connect',
+      image: initialRender.iconPath,
+      template: false,
+      width: 32,
+      height: 32,
+    });
+
+    // Electrobun's Tray constructor catches FFI errors internally and leaves id === 0.
+    if (tray.id <= 0) {
+      return { tray: null, trayAdapter: null, trayAvailable: false };
+    }
+
+    const trayAdapter: TrayAdapter = {
+      setImage: (img) => tray.setImage(img),
+      setMenu: (items) => tray.setMenu(toNativeMenuItems(items)),
+      remove: () => tray.remove(),
+    };
+
+    // Linux Ayatana AppIndicator requires an initial setMenu() immediately after creation.
+    trayAdapter.setMenu(initialRender.menu);
+
+    return { tray, trayAdapter, trayAvailable: true };
+  } catch {
+    return { tray: null, trayAdapter: null, trayAvailable: false };
+  }
+}
+
+async function main(): Promise<void> {
+  let controller: DesktopLifecycleController | null = null;
+
+  const singleInstance = await acquireSingleInstance({
+    onShow: () => controller?.showWindow(),
+  });
+  if (!singleInstance.isPrimary) {
+    process.exit(0);
+    return;
+  }
+
+  const appDb = openDatabase();
+  const vpnService = new VpnService(appDb);
+  vpnService.recoverActiveWgTunnel();
+
+  const initialSnapshot = vpnService.getStatusSnapshot();
+  const { tray, trayAdapter, trayAvailable } = createAppTray(initialSnapshot);
+
+  let activeWindow: BrowserWindow<ReturnType<typeof createRpc>> | null = null;
+  let activeWindowAdapter: WindowAdapter | null = null;
+  let activeRpc: ReturnType<typeof createRpc> | null = null;
+
+  function createRpc() {
+    return BrowserView.defineRPC<GpConnectRPC>({
+      handlers: {
+        requests: {
+          getInitialState: () => vpnService.getInitialState(),
+          checkTools: async () => {
+            const tools = await vpnService.checkTools();
+            if (activeWindow && activeRpc) {
+              void Promise.resolve(activeRpc.send.toolsChanged(tools)).catch(() => {});
+            }
+            return tools;
+          },
+          listPortals: () => vpnService.listPortals(),
+          createPortal: (params) => vpnService.createPortal(params),
+          updatePortal: (params) => vpnService.updatePortal(params),
+          deletePortal: (params) => vpnService.deletePortal(params),
+          listWgProfiles: () => vpnService.listWgProfiles(),
+          importWgProfile: (params) => vpnService.importWgProfile(params),
+          renameWgProfile: (params) => vpnService.renameWgProfile(params),
+          deleteWgProfile: (params) => vpnService.deleteWgProfile(params),
+          connectGlobalProtect: (params) => vpnService.connectGlobalProtect(params),
+          respondPrompt: (params) => vpnService.respondPrompt(params),
+          connectWireGuard: (params) => vpnService.connectWireGuard(params),
+          disconnect: () => vpnService.disconnect(),
+          clearLogs: () => vpnService.clearLogs(),
+          setPref: (params) => vpnService.setPref(params),
+          quitApp: () => {
+            setTimeout(() => {
+              void controller?.quit();
+            }, 0);
+            return { success: true };
+          },
+        },
+        messages: {},
+      },
+    });
+  }
+
+  function createAppWindow(): WindowAdapter {
+    const rpc = createRpc();
+    const win = new BrowserWindow({
+      title: 'GP Connect',
+      url: 'views://mainview/index.html',
+      frame: { width: 460, height: 660, x: 120, y: 120 },
+      rpc,
+    });
+
+    const adapter: WindowAdapter = {
+      show: () => win.show(),
+      hide: () => win.hide(),
+      focus: () => win.activate(),
+      close: () => win.close(),
+      isVisible: () => win.isVisible(),
+    };
+
+    activeWindow = win;
+    activeWindowAdapter = adapter;
+    activeRpc = rpc;
+
+    win.on('will-close', (event) => {
+      if (trayAvailable && !controller?.quitting) {
+        (event as { response?: { allow: boolean } }).response = { allow: false };
+        controller?.hideWindow();
+      }
+    });
+
+    win.on('close', () => {
+      if (activeWindow === win) {
+        activeWindow = null;
+        activeWindowAdapter = null;
+        activeRpc = null;
+      }
+      void controller?.handleWindowClosed();
+    });
+
+    return adapter;
+  }
+
+  let unsubscribeState: () => void = () => {};
+
+  controller = new DesktopLifecycleController({
+    trayAvailable,
+    createWindow: createAppWindow,
+    getWindow: () => activeWindowAdapter,
+    tray: trayAdapter,
+    onDisconnect: () => vpnService.disconnect(),
+    onShutdown: async () => {
+      unsubscribeState();
+      try {
+        await vpnService.shutdown();
+      } finally {
+        try {
+          await singleInstance.close();
+        } finally {
+          try {
+            appDb.close();
+          } catch {
+            // Ignore database close errors on exit
+          }
+        }
+      }
+    },
+    onExit: (code) => {
+      process.exit(code);
+    },
+  });
+
+  tray?.on('tray-clicked', (event) => {
+    const action = (event as { data?: { action?: string } })?.data?.action;
+    if (action && TRAY_ACTIONS.has(action as TrayAction)) {
+      void controller?.handleTrayAction(action as TrayAction);
+    }
+  });
+
+  unsubscribeState = vpnService.onStateChange((snapshot) => {
+    if (activeWindow && activeRpc) {
+      void Promise.resolve(activeRpc.send.statusChanged(snapshot)).catch(() => {});
+    }
+    controller?.onStatusChanged(snapshot);
+  });
+
+  controller.onStatusChanged(initialSnapshot);
+
+  process.on('SIGINT', () => {
+    void controller?.quit();
+  });
+  process.on('SIGTERM', () => {
+    void controller?.quit();
+  });
+
+  controller.showWindow();
+}
+
+void main().catch((err) => {
+  console.error('Failed to start GP Connect:', err);
+  process.exit(1);
+});
