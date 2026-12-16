@@ -142,6 +142,17 @@ Setup passwordless sudo belum dikonfigurasi. Jalankan:
 ./setup.sh
 ```
 
+### Error: "`wg-quick: ... /run/user/.../gp-connect/wg-*.conf: Permission denied`"
+
+Di Ubuntu 25.04+ / 26.04+, profil AppArmor bawaan (`/etc/apparmor.d/wg-quick`) membatasi `wg-quick` hanya boleh membaca file di `/etc/wireguard/`. Jalankan `./setup.sh` atau tambahkan override lokal AppArmor secara manual:
+```bash
+sudo tee -a /etc/apparmor.d/local/wg-quick > /dev/null <<'EOF'
+file r @{run}/user/@{uid}/gp-connect/*.conf,
+file r /tmp/gp-connect-@{uid}/*.conf,
+EOF
+sudo apparmor_parser -r /etc/apparmor.d/wg-quick
+```
+
 ### Error: "gpclient not found"
 
 Install GlobalProtect-openconnect:

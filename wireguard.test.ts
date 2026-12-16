@@ -13,6 +13,7 @@ import {
   redactWgLogLine,
   resolveRuntimeDir,
   runCommandWithTimeout,
+  augmentWgQuickError,
 } from './wireguard';
 
 const VALID_CONF = `[Interface]
@@ -152,5 +153,19 @@ describe('wireguard.ts', () => {
     } finally {
       fs.rmSync(baseDir, { recursive: true, force: true });
     }
+  });
+
+  it('augments AppArmor Permission denied errors on temp wg-quick config with setup hint', () => {
+    const tempPath = '/run/user/1000/gp-connect/wg-c1d67cef.conf';
+    const rawErr = `/usr/bin/wg-quick: line 40: ${tempPath}: Permission denied`;
+
+    const withAppArmor = augmentWgQuickError(rawErr, tempPath, true);
+    expect(withAppArmor).toContain('AppArmor');
+    expect(withAppArmor).toContain('/etc/apparmor.d/local/wg-quick');
+
+    expect(augmentWgQuickError(rawErr, tempPath, false)).toBe(rawErr);
+    expect(augmentWgQuickError('RTNETLINK answers: File exists', tempPath, true)).toBe(
+      'RTNETLINK answers: File exists'
+    );
   });
 });

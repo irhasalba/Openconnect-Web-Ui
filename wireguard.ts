@@ -364,6 +364,18 @@ export async function runCommandWithTimeout(
   return { ok: true, exitCode: 0 };
 }
 
+export function augmentWgQuickError(
+  error: string | undefined,
+  tempPath: string,
+  hasAppArmorProfile: boolean = fs.existsSync('/etc/apparmor.d/wg-quick')
+): string | undefined {
+  if (!error || !hasAppArmorProfile) return error;
+  if (/permission denied/i.test(error) && error.includes(tempPath)) {
+    return `${error} — AppArmor profile /etc/apparmor.d/wg-quick blocked reading the temporary config. Run ./setup.sh (or add it to /etc/apparmor.d/local/wg-quick and reload AppArmor).`;
+  }
+  return error;
+}
+
 export async function runWgQuick(
   action: 'up' | 'down',
   interfaceName: string,
@@ -375,7 +387,19 @@ export async function runWgQuick(
   try {
     return await withTempWgConfig(interfaceName, configContent, async (tempPath) => {
       onLog(`Running: wg-quick ${action} ${interfaceName}`, 'info');
-      return runCommandWithTimeout(['sudo', '-n', 'wg-quick', action, tempPath], timeoutMs, onLog);
+      const result = await runCommandWithTimeout(
+        ['sudo', '-n', 'wg-quick', action, tempPath],
+        timeoutMs,
+        onLog
+      );
+      if (!result.ok) {
+        const augmented = augmentWgQuickError(result.error, tempPath);
+        if (augmented && augmented !== result.error) {
+          onLog(augmented, 'warning');
+          return { ...result, error: augmented };
+        }
+      }
+      return result;
     });
   } catch (e) {
     const msg = `Failed to run wg-quick ${action}: ${e}`;

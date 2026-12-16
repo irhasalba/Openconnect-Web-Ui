@@ -77,6 +77,29 @@ echo "%sudo ALL=(ALL) NOPASSWD: ${OPENCONNECT_BIN}, ${GPCLIENT_BIN}, ${GPAUTH_BI
 sudo chmod 0440 "$SUDOERS_FILE"
 echo "✅ Sudoers rule configured at $SUDOERS_FILE."
 
+# Allow Ubuntu AppArmor wg-quick profile (25.04+/26.04+) to read GP Connect temp configs
+if [ -f /etc/apparmor.d/wg-quick ]; then
+    echo ""
+    echo "🛡️  Configuring AppArmor local override for wg-quick..."
+    AA_LOCAL="/etc/apparmor.d/local/wg-quick"
+    sudo mkdir -p /etc/apparmor.d/local
+    sudo touch "$AA_LOCAL"
+    for RULE in \
+        'file r @{run}/user/@{uid}/gp-connect/*.conf,' \
+        'file r /tmp/gp-connect-@{uid}/*.conf,'
+    do
+        if ! sudo grep -qxF "$RULE" "$AA_LOCAL"; then
+            echo "$RULE" | sudo tee -a "$AA_LOCAL" > /dev/null
+        fi
+    done
+    if command -v apparmor_parser &> /dev/null && [ -d /sys/kernel/security/apparmor ]; then
+        sudo apparmor_parser -r /etc/apparmor.d/wg-quick
+        echo "✅ AppArmor profile reloaded for wg-quick."
+    else
+        echo "✅ AppArmor local override configured at $AA_LOCAL."
+    fi
+fi
+
 echo ""
 echo "=============================================="
 echo "✅ Setup Complete!"
