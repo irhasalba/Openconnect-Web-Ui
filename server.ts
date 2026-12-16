@@ -28,7 +28,7 @@ import {
   runWgQuick,
   type WGStats,
   type WGToolsStatus,
-} from './wireguard';
+} from './src/bun/wireguard';
 
 const app = new Hono();
 

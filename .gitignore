@@ -37,3 +37,9 @@ Thumbs.db
 # Temporary files
 /tmp
 *.tmp
+
+# Electrobun build outputs
+build/
+artifacts/
+.hutch/
+.cottontail-tmp/

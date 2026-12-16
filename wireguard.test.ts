@@ -14,7 +14,7 @@ import {
   resolveRuntimeDir,
   runCommandWithTimeout,
   augmentWgQuickError,
-} from './wireguard';
+} from './src/bun/wireguard';
 
 const VALID_CONF = `[Interface]
 PrivateKey = cGFzc3dvcmQta2V5LTAxMjM0NTY3ODkwMTIzNDU2Nzg=

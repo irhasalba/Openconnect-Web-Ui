@@ -1,14 +1,17 @@
 {
   "name": "gp-connect",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "GlobalProtect VPN Web UI",
   "type": "module",
   "scripts": {
-    "start": "bun run server.ts",
-    "dev": "bun --watch server.ts",
-    "test": "bun test"
+    "prepare": "electrobun prepare",
+    "dev": "electrobun dev",
+    "build": "electrobun build",
+    "test": "bun test",
+    "install:desktop": "./install-desktop.sh"
   },
   "dependencies": {
+    "electrobun": "^2.0.8",
     "hono": "^4.6.14"
   },
   "devDependencies": {
