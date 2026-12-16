@@ -590,6 +590,83 @@ describe('VpnService', () => {
       expect(snap.status).toBe('disconnected');
       expect(snap.log.some((l) => l.level === 'warning')).toBe(true);
     });
+
+    it('keeps WireGuard stats ticker alive if disconnect() or switch fails while interface remains active', async () => {
+      let allowDown = false;
+      let tickCount = 0;
+      let rxBytes = 100;
+
+      const { svc } = setupService({
+        statsIntervalMs: 25,
+        wgBackend: {
+          runWgQuick: async (action) => {
+            if (action === 'up') return { ok: true, exitCode: 0 };
+            if (!allowDown) {
+              return { ok: false, exitCode: 1, error: 'Device or resource busy' };
+            }
+            return { ok: true, exitCode: 0 };
+          },
+          getStats: () => {
+            tickCount += 1;
+            rxBytes += 250;
+            return {
+              active: true,
+              stats: {
+                endpoint: 'vpn.example.com:51820',
+                latestHandshake: 1700000100,
+                rxBytes,
+                txBytes: 50,
+              },
+            };
+          },
+        },
+      });
+
+      const profA = svc.importWgProfile({ name: 'WG Sticky A', config: VALID_WG_CONF });
+      const profB = svc.importWgProfile({ name: 'WG Sticky B', config: VALID_WG_CONF });
+      if (!profA.success || !profB.success) throw new Error('import failed');
+
+      await svc.connectWireGuard({ id: profA.profile.id });
+      await waitForCondition(() => tickCount >= 1);
+
+      const snapshots: VpnStatusSnapshot[] = [];
+      svc.onStateChange((s) => snapshots.push(s));
+
+      // Failing disconnect() while interface is still active must preserve ticker
+      const discFail = await svc.disconnect();
+      expect(discFail).toEqual({
+        success: false,
+        message: 'Device or resource busy',
+        code: 500,
+      });
+      expect(svc.getStatusSnapshot().connected).toBe(true);
+      expect(svc.getStatusSnapshot().mode).toBe('wireguard');
+
+      const countAfterDiscFail = tickCount;
+      const rxAfterDiscFail = svc.getStatusSnapshot().wgStats?.rxBytes ?? 0;
+      await waitForCondition(
+        () =>
+          tickCount > countAfterDiscFail &&
+          (svc.getStatusSnapshot().wgStats?.rxBytes ?? 0) > rxAfterDiscFail &&
+          snapshots.some((s) => (s.wgStats?.rxBytes ?? 0) > rxAfterDiscFail),
+      );
+
+      // Failing disconnectBeforeSwitch() when switching WG -> WG2 must also preserve ticker
+      const switchFail = await svc.connectWireGuard({ id: profB.profile.id });
+      expect(switchFail.success).toBe(false);
+      expect(svc.getStatusSnapshot().connected).toBe(true);
+      expect(svc.getStatusSnapshot().wgProfile?.id).toBe(profA.profile.id);
+
+      const countAfterSwitchFail = tickCount;
+      const rxAfterSwitchFail = svc.getStatusSnapshot().wgStats?.rxBytes ?? 0;
+      await waitForCondition(
+        () =>
+          tickCount > countAfterSwitchFail &&
+          (svc.getStatusSnapshot().wgStats?.rxBytes ?? 0) > rxAfterSwitchFail,
+      );
+
+      allowDown = true;
+    });
   });
 
   describe('5. GlobalProtect PTY Flow, Env Preservation, Stale Guard & Cross-Mode Switch', () => {

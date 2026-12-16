@@ -676,9 +676,9 @@ export class VpnService {
     }
     this.state.transitioning = true;
     try {
-      this.stopWgStatsTicker();
       const res = await this.disconnectActiveVpn();
       if (!res.ok) {
+        this.ensureWgStatsTickerIfConnected();
         return { success: false, message: res.error || 'Disconnect failed', code: 500 };
       }
       return { success: true };
@@ -788,6 +788,7 @@ export class VpnService {
   }
 
   private clearVpnConnectionState(): void {
+    this.stopWgStatsTicker();
     this.state.connected = false;
     this.state.status = 'disconnected';
     this.state.mode = null;
@@ -798,6 +799,18 @@ export class VpnService {
     this.state.process = null;
     this.state.prompt = null;
     this.clearGpBuffer = null;
+  }
+
+  private ensureWgStatsTickerIfConnected(): void {
+    if (
+      !this.isShuttingDown &&
+      this.statsTimer === null &&
+      this.state.mode === 'wireguard' &&
+      this.state.connected &&
+      this.state.wgProfile
+    ) {
+      this.startWgStatsTicker();
+    }
   }
 
   private startWgStatsTicker(): void {
@@ -824,9 +837,12 @@ export class VpnService {
   }
 
   private pollWgStatsTick(): void {
+    if (this.state.transitioning) {
+      return;
+    }
+
     if (
       this.isShuttingDown ||
-      this.state.transitioning ||
       this.state.mode !== 'wireguard' ||
       !this.state.connected ||
       !this.state.wgProfile
@@ -863,7 +879,6 @@ export class VpnService {
   private async disconnectBeforeSwitch(): Promise<
     { success: false; message: string; code?: number } | null
   > {
-    this.stopWgStatsTicker();
     if (this.state.status !== 'disconnected') {
       this.logMessage(
         `Switching VPN: disconnecting active ${this.state.mode || 'VPN'} connection...`,
@@ -871,6 +886,7 @@ export class VpnService {
       );
       const disc = await this.disconnectActiveVpn();
       if (!disc.ok) {
+        this.ensureWgStatsTickerIfConnected();
         return {
           success: false,
           message: disc.error || 'Failed to disconnect active VPN before switching',
@@ -882,8 +898,6 @@ export class VpnService {
   }
 
   private async disconnectActiveVpn(): Promise<{ ok: boolean; error?: string }> {
-    this.stopWgStatsTicker();
-
     if (this.state.mode === 'wireguard' && this.state.wgProfile) {
       const iface = this.state.wgProfile.interface_name;
       let configContent = this.state.wgConfigContent;
