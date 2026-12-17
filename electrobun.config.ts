@@ -18,7 +18,7 @@ export default {
     copy: {
       'src/mainview/index.html': 'views/mainview/index.html',
       'src/mainview/style.css': 'views/mainview/style.css',
-      'assets/': 'views/assets/',
+      'assets/': 'views/assets',
     },
     linux: {
       bundleCEF: false,

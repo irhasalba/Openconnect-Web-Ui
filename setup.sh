@@ -1,10 +1,13 @@
 #!/bin/bash
-# GP Connect - Setup Script (Bun version)
+# GP Connect - Setup Script (Desktop Edition)
 
 set -e
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR"
+
 echo "=============================================="
-echo "   GP Connect - Setup Script (Bun)"
+echo "   GP Connect - Setup Script (Desktop)"
 echo "=============================================="
 echo ""
 
@@ -22,38 +25,66 @@ else
     fi
 fi
 
-# Install system packages
+if command -v bun &> /dev/null; then
+    BUN_BIN="$(command -v bun)"
+else
+    export PATH="$HOME/.bun/bin:$PATH"
+    BUN_BIN="$HOME/.bun/bin/bun"
+fi
+
+# Install system packages (VPN tools + Electrobun Linux desktop runtime libraries)
 echo ""
-echo "📦 Installing system dependencies..."
+echo "📦 Installing system & desktop runtime dependencies..."
 echo "   This requires sudo privileges."
 
 if command -v apt &> /dev/null; then
     sudo apt update
-    sudo apt install -y openconnect wireguard-tools
+    GTK3_PKG="libgtk-3-0"
+    if apt-cache policy libgtk-3-0t64 2>/dev/null | grep -qE 'Candidate:[[:space:]]*[^[:space:](]'; then
+        GTK3_PKG="libgtk-3-0t64"
+    fi
+    sudo apt install -y \
+        openconnect \
+        wireguard-tools \
+        libwebkit2gtk-4.1-0 \
+        "$GTK3_PKG" \
+        libayatana-appindicator3-1 \
+        librsvg2-2
 elif command -v dnf &> /dev/null; then
     sudo dnf install -y openconnect wireguard-tools
+    echo "ℹ️  For Electrobun desktop runtime on Fedora/RHEL, also ensure these packages are installed:"
+    echo "   sudo dnf install -y webkit2gtk4.1 gtk3 libappindicator-gtk3 librsvg2"
 elif command -v pacman &> /dev/null; then
     sudo pacman -S --noconfirm openconnect wireguard-tools
+    echo "ℹ️  For Electrobun desktop runtime on Arch/Manjaro, also ensure these packages are installed:"
+    echo "   sudo pacman -S --noconfirm webkit2gtk-4.1 gtk3 libayatana-appindicator librsvg"
 else
     echo "⚠️  Package manager not recognized. Please install manually:"
     echo "   - openconnect"
     echo "   - wireguard-tools"
+    echo "   - WebKitGTK 4.1 (libwebkit2gtk-4.1-0), GTK3 (libgtk-3-0 / libgtk-3-0t64), AppIndicator (libayatana-appindicator3-1), librsvg2"
 fi
 
-# Install npm dependencies
+# Install Bun dependencies & prepare Electrobun Hutch devkit
 echo ""
 echo "📦 Installing Bun dependencies..."
-if command -v bun &> /dev/null; then
-    bun install
-else
-    "$HOME/.bun/bin/bun" install
+"$BUN_BIN" install
+if [ ! -d "$SCRIPT_DIR/.hutch/devkit" ]; then
+    echo "🔧 Preparing Electrobun Hutch devkit..."
+    "$BUN_BIN" run prepare
 fi
 
-# Check OpenConnect & WireGuard tools
+# Check OpenConnect, gpclient & WireGuard tools
 if command -v openconnect &> /dev/null; then
     echo "✅ OpenConnect installed: $(command -v openconnect)"
 else
     echo "⚠️  OpenConnect not found. GlobalProtect tunneling will not work."
+fi
+
+if command -v gpclient &> /dev/null; then
+    echo "✅ gpclient installed: $(command -v gpclient)"
+else
+    echo "⚠️  gpclient not found. GlobalProtect mode requires GlobalProtect-openconnect (gpclient)."
 fi
 
 if command -v wg &> /dev/null && command -v wg-quick &> /dev/null; then
@@ -105,9 +136,9 @@ echo "=============================================="
 echo "✅ Setup Complete!"
 echo "=============================================="
 echo ""
-echo "To start GP Connect:"
-echo "  ./run.sh"
+echo "To build and install the desktop app launcher:"
+echo "  ./install-desktop.sh"
 echo ""
-echo "Or manually:"
-echo "  bun run server.ts"
+echo "Or run in development mode:"
+echo "  bun run dev"
 echo ""
