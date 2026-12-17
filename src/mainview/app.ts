@@ -11,7 +11,7 @@ import type {
   WGProfileSummary,
 } from '../shared/rpc';
 
-let domReady = false;
+let hydrated = false;
 let pendingStatus: VpnStatusSnapshot | null = null;
 let pendingTools: ToolsStatus | null = null;
 
@@ -47,6 +47,7 @@ let disconnecting = false;
 let promptKind: 'text' | 'password' = 'text';
 let lastPromptText = '';
 let lastLogRenderKey = '';
+let lastRenderedWgModalActiveId: number | null | undefined = undefined;
 
 const rpc = Electroview.defineRPC<GpConnectRPC>({
   maxRequestTime: 45000,
@@ -54,14 +55,14 @@ const rpc = Electroview.defineRPC<GpConnectRPC>({
     requests: {},
     messages: {
       statusChanged: (snapshot) => {
-        if (!domReady) {
+        if (!hydrated) {
           pendingStatus = snapshot;
           return;
         }
         updateUI(snapshot);
       },
       toolsChanged: (tools) => {
-        if (!domReady) {
+        if (!hydrated) {
           pendingTools = tools;
           return;
         }
@@ -618,21 +619,25 @@ async function importWgProfile(): Promise<void> {
   }
 }
 
+function getActiveWgProfileId(status: VpnStatusSnapshot | null): number | null {
+  return status?.mode === 'wireguard' &&
+    status?.status !== 'disconnected' &&
+    status?.wgProfile
+    ? status.wgProfile.id
+    : null;
+}
+
 function renderWgManagerList(): void {
   const container = byId<HTMLElement>('wgProfileList');
   if (!container) return;
+
+  const activeId = getActiveWgProfileId(lastStatus);
+  lastRenderedWgModalActiveId = activeId;
 
   if (!savedWgProfiles.length) {
     container.innerHTML = '<div class="empty-state">No saved WireGuard profiles yet.</div>';
     return;
   }
-
-  const activeId =
-    lastStatus?.mode === 'wireguard' &&
-    lastStatus?.status !== 'disconnected' &&
-    lastStatus?.wgProfile
-      ? lastStatus.wgProfile.id
-      : null;
 
   container.innerHTML = savedWgProfiles
     .map((p) => {
@@ -1118,9 +1123,15 @@ function updateUI(data: VpnStatusSnapshot): void {
     }
   }
 
-  // Refresh active badge in WireGuard manager modal if open and not actively renaming
+  // Refresh active badge in WireGuard manager modal only when active profile changes
   const wgModal = byId<HTMLElement>('wgManagerModal');
-  if (wgModal && !wgModal.classList.contains('hidden') && renamingWgId === null) {
+  const nextWgActiveId = getActiveWgProfileId(data);
+  if (
+    wgModal &&
+    !wgModal.classList.contains('hidden') &&
+    renamingWgId === null &&
+    nextWgActiveId !== lastRenderedWgModalActiveId
+  ) {
     renderWgManagerList();
   }
 
@@ -1395,23 +1406,38 @@ async function hydrateInitialState(): Promise<void> {
       portalInput.value = prefs.last_portal;
     }
 
-    applyTools(pendingTools ?? initial.tools);
     renderRecent(prefs.recent_portals);
     renderPortalDropdown();
     renderWgDropdown();
     setMode(prefs.ui_mode, false);
-    updateUI(pendingStatus ?? initial.status);
 
-    pendingStatus = null;
+    // Enable live pushes only after prefs and profile/portal lists are hydrated.
+    hydrated = true;
+    const toolsToApply = pendingTools ?? initial.tools;
+    const statusToApply = pendingStatus ?? initial.status;
     pendingTools = null;
+    pendingStatus = null;
+
+    applyTools(toolsToApply);
+    updateUI(statusToApply);
   } catch (err: any) {
     console.error('Failed to load initial state:', err);
     showToast(`Failed to initialize: ${err?.message || err}`, 'error');
+    hydrated = true;
+    if (pendingTools) {
+      const tools = pendingTools;
+      pendingTools = null;
+      applyTools(tools);
+    }
+    if (pendingStatus) {
+      const status = pendingStatus;
+      pendingStatus = null;
+      updateUI(status);
+    }
   }
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-  domReady = true;
   bindEvents();
   void hydrateInitialState();
 });
