@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GP Connect</title>
+    <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+    <div class="app">
+        <!-- Slim Top Header Bar -->
+        <header class="topbar">
+            <div class="topbar-brand">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M12 2L2 7l10 5 10-5-10-5z"/>
+                    <path d="M2 17l10 5 10-5"/>
+                    <path d="M2 12l10 5 10-5"/>
+                </svg>
+                <span>GP Connect</span>
+            </div>
+
+            <nav class="topbar-nav" role="tablist" aria-label="Views">
+                <button type="button" class="nav-item active" data-view="connect">Connect</button>
+                <button type="button" class="nav-item" data-view="logs">Logs</button>
+                <button type="button" class="nav-item" data-view="settings">Settings</button>
+            </nav>
+
+            <div class="status-badge" id="statusBadge">
+                <span class="status-dot"></span>
+                <span class="status-text">Disconnected</span>
+            </div>
+        </header>
+
+        <!-- Main Content -->
+        <main class="main">
+            <!-- Connect View -->
+            <div class="view active" id="view-connect">
+                <div class="connect-container">
+                    <div class="connection-card">
+                        <div class="mode-switcher" id="modeSwitcher" role="tablist" aria-label="VPN Mode">
+                            <button type="button" class="mode-btn active" data-mode="globalprotect">
+                                GlobalProtect
+                            </button>
+                            <button type="button" class="mode-btn" data-mode="wireguard">
+                                WireGuard
+                            </button>
+                        </div>
+
+                        <div class="active-other-banner hidden" id="activeOtherBanner">
+                            <span id="activeOtherText">Active connection</span>
+                            <button type="button" class="btn btn-danger btn-sm" id="activeOtherDisconnectBtn">Disconnect</button>
+                        </div>
+
+                        <div class="connection-icon" id="connectionIcon">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                                <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
+                                <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+                            </svg>
+                        </div>
+
+                        <div class="connection-status" id="connectionStatus">Disconnected</div>
+                        <div class="connection-info" id="connectionInfo">Ready to connect</div>
+
+                        <!-- GlobalProtect Mode Section (1-click flow) -->
+                        <div id="gpSection">
+                            <div class="portal-selector" id="portalSelector">
+                                <div class="portal-select-row">
+                                    <select id="portalDropdown" aria-label="Saved GlobalProtect Portals">
+                                        <option value="">-- Select Saved Portal --</option>
+                                    </select>
+                                    <button type="button" class="btn btn-secondary btn-icon" id="managePortalsBtn" title="Manage Portals" aria-label="Manage Portals">
+                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                                            <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
+                                            <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
+                                        </svg>
+                                    </button>
+                                </div>
+                            </div>
+
+                            <form class="gp-connect-form" id="portalForm">
+                                <div class="portal-input-group">
+                                    <div class="portal-input-icon" aria-hidden="true">
+                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                            <circle cx="12" cy="12" r="10"/>
+                                            <line x1="2" y1="12" x2="22" y2="12"/>
+                                            <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
+                                        </svg>
+                                    </div>
+                                    <input
+                                        type="text"
+                                        id="portal"
+                                        placeholder="your-vpn-tunnel.com"
+                                        autocomplete="off"
+                                        spellcheck="false"
+                                        aria-label="GlobalProtect Portal URL"
+                                    >
+                                </div>
+                                <div class="portal-hint">
+                                    Portal host only (no <code>https://</code>). Saved login is reused automatically.
+                                </div>
+                                <button type="button" class="btn btn-primary connect-btn-large" id="mainActionBtn">
+                                    Connect VPN
+                                </button>
+                            </form>
+
+                            <!-- Waiting / connecting -->
+                            <div class="loading-state inline hidden" id="loadingState">
+                                <div class="spinner"></div>
+                                <p id="loadingText">Connecting...</p>
+                                <p class="loading-sub">A browser window will open if your portal uses SSO / SAML.</p>
+                            </div>
+
+                            <!-- Interactive prompt (username/password/OTP) -->
+                            <div class="prompt-box hidden" id="promptBox">
+                                <div class="prompt-header">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                                        <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/>
+                                        <circle cx="12" cy="7" r="4"/>
+                                    </svg>
+                                    <label id="promptLabel" for="promptInput">Username:</label>
+                                </div>
+                                <form id="promptForm">
+                                    <input type="text" id="promptInput" autocomplete="off" required>
+                                    <button type="submit" class="btn btn-primary btn-sm">Submit</button>
+                                </form>
+                            </div>
+                        </div>
+
+                        <!-- WireGuard Mode Section -->
+                        <div id="wgSection" class="hidden">
+                            <div class="portal-selector" id="wgSelector">
+                                <div class="portal-select-row">
+                                    <select id="wgProfileDropdown" aria-label="Saved WireGuard Profiles">
+                                        <option value="">-- Select WireGuard Profile --</option>
+                                    </select>
+                                    <button type="button" class="btn btn-secondary btn-icon" id="manageWgBtn" title="Manage WireGuard Profiles" aria-label="Manage WireGuard Profiles">
+                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                                            <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
+                                            <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
+                                        </svg>
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div class="wg-stats-grid hidden" id="wgStatsGrid">
+                                <div class="wg-stat-item">
+                                    <span class="wg-stat-label">Address</span>
+                                    <span class="wg-stat-value" id="wgStatAddress">-</span>
+                                </div>
+                                <div class="wg-stat-item">
+                                    <span class="wg-stat-label">Endpoint</span>
+                                    <span class="wg-stat-value" id="wgStatEndpoint">-</span>
+                                </div>
+                                <div class="wg-stat-item">
+                                    <span class="wg-stat-label">Handshake</span>
+                                    <span class="wg-stat-value" id="wgStatHandshake">Pending</span>
+                                </div>
+                                <div class="wg-stat-item">
+                                    <span class="wg-stat-label">Transfer</span>
+                                    <span class="wg-stat-value" id="wgStatTransfer">↓ 0 B / ↑ 0 B</span>
+                                </div>
+                            </div>
+
+                            <button type="button" class="btn btn-primary connect-btn-large" id="wgMainActionBtn">
+                                Connect WireGuard
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Mode-scoped Tool Warning -->
+                    <div class="warning-box hidden" id="toolWarning"></div>
+                </div>
+            </div>
+
+            <!-- Logs View -->
+            <div class="view" id="view-logs">
+                <header class="view-header">
+                    <h1>Connection Logs</h1>
+                    <div class="header-actions">
+                        <button type="button" class="btn btn-secondary btn-sm" id="clearLogsBtn">Clear Logs</button>
+                    </div>
+                </header>
+                <div class="log-container" id="logContainer">
+                    <div class="empty-state">No logs yet. Connect to VPN to see logs.</div>
+                </div>
+            </div>
+
+            <!-- Settings View -->
+            <div class="view" id="view-settings">
+                <header class="view-header">
+                    <h1>Settings</h1>
+                    <div class="header-actions">
+                        <button type="button" class="btn btn-secondary btn-sm" id="refreshToolsBtn">Refresh Tools</button>
+                    </div>
+                </header>
+                <div class="settings-container">
+                    <div class="setting-item">
+                        <div class="setting-info">
+                            <h3>GlobalProtect Tools</h3>
+                            <p id="gpToolsStatus">Checking...</p>
+                        </div>
+                        <span class="badge" id="gpToolsBadge">Unknown</span>
+                    </div>
+
+                    <div class="setting-item">
+                        <div class="setting-info">
+                            <h3>WireGuard Tools</h3>
+                            <p id="wgToolsStatus">Checking...</p>
+                        </div>
+                        <span class="badge" id="wgToolsBadge">Unknown</span>
+                    </div>
+
+                    <div class="setting-item setting-item-stack">
+                        <div class="setting-info">
+                            <h3>Recent Portals</h3>
+                            <p>Your recently used GlobalProtect portal addresses</p>
+                        </div>
+                        <div id="recentPortals" class="recent-portals">None</div>
+                    </div>
+
+                    <div class="setting-item setting-item-stack">
+                        <div class="setting-info">
+                            <h3>Storage Path</h3>
+                            <p>Persistent SQLite database for portals, profiles, and preferences</p>
+                        </div>
+                        <code id="dbPathValue" class="db-path-value">-</code>
+                    </div>
+
+                    <div class="setting-item warning">
+                        <div class="setting-info">
+                            <h3>Passwordless sudo required</h3>
+                            <p>Add this to <code>/etc/sudoers.d/globalprotect-openconnect</code> (or run <code>./setup.sh</code>):</p>
+                            <pre><code>%sudo ALL=(ALL) NOPASSWD: /usr/sbin/openconnect, /usr/bin/gpclient, /usr/bin/gpauth, /usr/bin/wg-quick, /usr/bin/wg</code></pre>
+                        </div>
+                    </div>
+
+                    <div class="setting-item">
+                        <div class="setting-info">
+                            <h3>Quit GP Connect</h3>
+                            <p>Disconnects any active VPN tunnel and exits completely</p>
+                        </div>
+                        <button type="button" class="btn btn-danger btn-sm" id="quitAppBtn">Quit App</button>
+                    </div>
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <!-- Portal Manager Modal -->
+    <div class="modal-overlay hidden" id="portalManagerModal">
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="portalModalTitle">
+            <div class="modal-header">
+                <h2 id="portalModalTitle">Manage Portals</h2>
+                <button type="button" class="btn-icon close-btn" id="closePortalManagerBtn" aria-label="Close">&times;</button>
+            </div>
+            <div class="modal-body">
+                <form class="portal-form" id="portalManagerForm">
+                    <div class="form-group">
+                        <label for="portalName">Portal Name</label>
+                        <input type="text" id="portalName" placeholder="e.g. Office VPN" autocomplete="off">
+                    </div>
+                    <div class="form-group">
+                        <label for="portalUrl">Portal URL</label>
+                        <input type="text" id="portalUrl" placeholder="your-vpn-tunnel.com" autocomplete="off" spellcheck="false">
+                    </div>
+                    <div class="form-actions">
+                        <button type="button" class="btn btn-secondary btn-sm" id="portalFormResetBtn">Clear</button>
+                        <button type="submit" class="btn btn-primary btn-sm" id="portalFormSubmitBtn">Add Portal</button>
+                    </div>
+                </form>
+
+                <div class="portal-list-header">Saved Portals</div>
+                <div class="portal-list" id="portalList">
+                    <div class="empty-state">No saved portals yet.</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- WireGuard Profile Manager Modal -->
+    <div class="modal-overlay hidden" id="wgManagerModal">
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="wgModalTitle">
+            <div class="modal-header">
+                <h2 id="wgModalTitle">Manage WireGuard Profiles</h2>
+                <button type="button" class="btn-icon close-btn" id="closeWgManagerBtn" aria-label="Close">&times;</button>
+            </div>
+            <div class="modal-body">
+                <form class="portal-form" id="wgManagerForm">
+                    <div class="form-group">
+                        <label for="wgProfileName">Profile Name (optional — defaults to filename)</label>
+                        <input type="text" id="wgProfileName" placeholder="e.g. Home WireGuard" autocomplete="off">
+                    </div>
+                    <div class="form-group">
+                        <label for="wgFileInput">Import <code>.conf</code> File</label>
+                        <input type="file" id="wgFileInput" class="wg-file-input" accept=".conf,text/plain">
+                    </div>
+                    <div class="form-group">
+                        <label for="wgConfigText">Or Paste <code>.conf</code> Content</label>
+                        <textarea id="wgConfigText" rows="5" placeholder="[Interface]&#10;PrivateKey = ...&#10;&#10;[Peer]&#10;PublicKey = ..." spellcheck="false"></textarea>
+                    </div>
+                    <div class="form-actions">
+                        <button type="button" class="btn btn-secondary btn-sm" id="wgFormResetBtn">Clear</button>
+                        <button type="submit" class="btn btn-primary btn-sm" id="wgImportBtn">Import Profile</button>
+                    </div>
+                </form>
+
+                <div class="portal-list-header">Saved WireGuard Profiles</div>
+                <div class="portal-list" id="wgProfileList">
+                    <div class="empty-state">No saved WireGuard profiles yet.</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Toast Notifications -->
+    <div class="toast-container" id="toastContainer"></div>
+
+    <script type="module" src="./index.js"></script>
+</body>
+</html>
