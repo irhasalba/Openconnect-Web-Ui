@@ -294,6 +294,7 @@ describe('src/bun/tray-controller.ts', () => {
           shutdownCount,
           exitCodes,
           trayImages,
+          trayMenus,
           lastMenu: trayMenus[trayMenus.length - 1],
         }),
       };
@@ -409,6 +410,115 @@ describe('src/bun/tray-controller.ts', () => {
       h.completeShutdown();
       await quitPromise;
       expect(h.stats().exitCodes).toEqual([0]);
+    });
+
+    it('skips redundant tray setImage/setMenu on wgStats ticks or log updates while updating on status, target, or visibility changes', async () => {
+      const h = setupHarness({ trayAvailable: true, initialVisible: true });
+
+      const wgProfile = {
+        id: 1,
+        name: 'Home WG',
+        interface_name: 'wg-11223344',
+        address: '10.0.0.2/24',
+        endpoint: 'vpn.example.com:51820',
+        dns: '1.1.1.1',
+      };
+
+      h.controller.onStatusChanged(
+        makeSnapshot({
+          connected: true,
+          status: 'connected',
+          mode: 'wireguard',
+          wgProfile,
+          wgStats: {
+            endpoint: 'vpn.example.com:51820',
+            latestHandshake: 1700000000,
+            rxBytes: 100,
+            txBytes: 50,
+          },
+          log: [{ timestamp: '10:00:00', level: 'info', message: 'Connected' }],
+        }),
+      );
+      expect(h.stats().trayImages).toEqual(['views://assets/tray-connected.png']);
+      expect(h.stats().trayMenus.length).toBe(1);
+
+      // Repeated 1-second WG stats ticks and log lines must NOT trigger setImage or setMenu
+      h.controller.onStatusChanged(
+        makeSnapshot({
+          connected: true,
+          status: 'connected',
+          mode: 'wireguard',
+          wgProfile,
+          wgStats: {
+            endpoint: 'vpn.example.com:51820',
+            latestHandshake: 1700000060,
+            rxBytes: 99999,
+            txBytes: 44444,
+          },
+          log: [
+            { timestamp: '10:00:00', level: 'info', message: 'Connected' },
+            { timestamp: '10:00:01', level: 'info', message: 'Keepalive sent' },
+          ],
+        }),
+      );
+      h.controller.onStatusChanged(
+        makeSnapshot({
+          connected: true,
+          status: 'connected',
+          mode: 'wireguard',
+          wgProfile,
+          wgStats: {
+            endpoint: 'vpn.example.com:51820',
+            latestHandshake: 1700000120,
+            rxBytes: 250000,
+            txBytes: 125000,
+          },
+          log: [
+            { timestamp: '10:00:00', level: 'info', message: 'Connected' },
+            { timestamp: '10:00:01', level: 'info', message: 'Keepalive sent' },
+            { timestamp: '10:00:02', level: 'info', message: 'Handshake refreshed' },
+          ],
+        }),
+      );
+      expect(h.stats().trayImages.length).toBe(1);
+      expect(h.stats().trayMenus.length).toBe(1);
+
+      // Profile name change (same status/icon) -> updates menu only, not icon
+      h.controller.onStatusChanged(
+        makeSnapshot({
+          connected: true,
+          status: 'connected',
+          mode: 'wireguard',
+          wgProfile: { ...wgProfile, name: 'Office WG' },
+        }),
+      );
+      expect(h.stats().trayImages.length).toBe(1);
+      expect(h.stats().trayMenus.length).toBe(2);
+      expect(h.stats().lastMenu?.some((item) => item.label === 'Connected · WG (Office WG)')).toBe(true);
+
+      // Window visibility change -> updates menu only, not icon
+      await h.controller.handleTrayAction('hide');
+      expect(h.stats().trayImages.length).toBe(1);
+      expect(h.stats().trayMenus.length).toBe(3);
+      expect(h.stats().lastMenu?.some((item) => item.label === 'Show Window')).toBe(true);
+
+      // Portal / mode / status change -> updates both icon and menu
+      h.controller.onStatusChanged(
+        makeSnapshot({
+          connected: false,
+          status: 'connecting',
+          mode: 'globalprotect',
+          portal: 'vpn.corp.test',
+        }),
+      );
+      expect(h.stats().trayImages).toEqual([
+        'views://assets/tray-connected.png',
+        'views://assets/tray-connecting.png',
+      ]);
+      expect(h.stats().trayMenus.length).toBe(4);
+      expect(h.stats().lastMenu?.some((item) => item.label === 'Connecting · GP (vpn.corp.test)')).toBe(
+        true,
+      );
     });
   });
 });

@@ -234,6 +234,7 @@ export class VpnService {
   private statsTimer: ReturnType<typeof setInterval> | null = null;
   private clearGpBuffer: (() => void) | null = null;
   private isShuttingDown = false;
+  private activeTransitionPromise: Promise<void> | null = null;
   private shutdownPromise: Promise<void> | null = null;
 
   private readonly state: InternalVpnState = {
@@ -524,8 +525,23 @@ export class VpnService {
       return { success: false, message: 'Portal address is required', code: 400 };
     }
 
-    if (this.state.transitioning || this.isShuttingDown) {
-      return { success: false, message: 'Connection change already in progress', code: 409 };
+    const blockErr = this.getTransitionBlockError();
+    if (blockErr) return blockErr;
+
+    if (!this.gpBackend.whichGpclient()) {
+      return {
+        success: false,
+        message: 'gpclient is not installed. Install GlobalProtect-openconnect before connecting.',
+        code: 400,
+      };
+    }
+
+    if (!this.gpBackend.whichOpenconnect()) {
+      return {
+        success: false,
+        message: 'openconnect is not installed. Run ./setup.sh or install openconnect before connecting.',
+        code: 400,
+      };
     }
 
     if (!(await this.gpBackend.sudoWorks())) {
@@ -536,14 +552,16 @@ export class VpnService {
       };
     }
 
-    if (this.state.transitioning || this.isShuttingDown) {
-      return { success: false, message: 'Connection change already in progress', code: 409 };
-    }
+    const postSudoBlockErr = this.getTransitionBlockError();
+    if (postSudoBlockErr) return postSudoBlockErr;
 
-    this.state.transitioning = true;
-    try {
+    return this.runWithTransitionLock(async () => {
       const switchErr = await this.disconnectBeforeSwitch();
       if (switchErr) return switchErr;
+
+      if (this.isShuttingDown) {
+        return { success: false, message: 'Application is shutting down', code: 409 };
+      }
 
       this.state.log = [];
       this.state.mode = 'globalprotect';
@@ -557,7 +575,14 @@ export class VpnService {
       this.state.process = null;
       this.clearGpBuffer = null;
 
-      this.startGpclient(normalizedPortal);
+      const started = this.startGpclient(normalizedPortal);
+      if (!started.ok) {
+        return {
+          success: false,
+          message: started.error,
+          code: 500,
+        };
+      }
       this.emitState();
 
       return {
@@ -565,9 +590,7 @@ export class VpnService {
         message: 'Connecting... a browser window will open if your portal uses SSO/SAML',
         portal: normalizedPortal,
       };
-    } finally {
-      this.state.transitioning = false;
-    }
+    });
   }
 
   respondPrompt(input: { value: string }): RpcResult {
@@ -593,9 +616,8 @@ export class VpnService {
       return { success: false, message: 'WireGuard profile ID is required', code: 400 };
     }
 
-    if (this.state.transitioning || this.isShuttingDown) {
-      return { success: false, message: 'Connection change already in progress', code: 409 };
-    }
+    const blockErr = this.getTransitionBlockError();
+    if (blockErr) return blockErr;
 
     const row = this.appDb.db
       .query(
@@ -623,10 +645,13 @@ export class VpnService {
       };
     }
 
-    this.state.transitioning = true;
-    try {
+    return this.runWithTransitionLock(async () => {
       const switchErr = await this.disconnectBeforeSwitch();
       if (switchErr) return switchErr;
+
+      if (this.isShuttingDown) {
+        return { success: false, message: 'Application is shutting down', code: 409 };
+      }
 
       const { config_content, ...summary } = row;
       this.state.log = [];
@@ -658,6 +683,18 @@ export class VpnService {
         };
       }
 
+      if (this.isShuttingDown) {
+        await this.wgBackend.runWgQuick(
+          'down',
+          summary.interface_name,
+          config_content,
+          (msg, lvl) => this.logMessage(msg, lvl),
+        );
+        this.clearVpnConnectionState();
+        this.emitState();
+        return { success: false, message: 'Application is shutting down', code: 409 };
+      }
+
       this.state.connected = true;
       this.state.status = 'connected';
       this.state.wgStats = null;
@@ -665,26 +702,21 @@ export class VpnService {
       this.logMessage(`WireGuard tunnel is up: ${summary.name}`, 'success');
 
       return { success: true, profile: summary };
-    } finally {
-      this.state.transitioning = false;
-    }
+    });
   }
 
   async disconnect(): Promise<RpcResult> {
     if (this.state.transitioning) {
       return { success: false, message: 'Connection change already in progress', code: 409 };
     }
-    this.state.transitioning = true;
-    try {
+    return this.runWithTransitionLock(async () => {
       const res = await this.disconnectActiveVpn();
       if (!res.ok) {
         this.ensureWgStatsTickerIfConnected();
         return { success: false, message: res.error || 'Disconnect failed', code: 500 };
       }
       return { success: true };
-    } finally {
-      this.state.transitioning = false;
-    }
+    });
   }
 
   clearLogs(): RpcResult {
@@ -745,9 +777,24 @@ export class VpnService {
     this.stopWgStatsTicker();
 
     this.shutdownPromise = (async () => {
-      const deadline = Date.now() + 25000;
-      while (this.state.transitioning && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
+      const inFlight = this.activeTransitionPromise;
+      if (inFlight) {
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        try {
+          await Promise.race([
+            inFlight,
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, 40000);
+            }),
+          ]);
+        } finally {
+          if (timer !== null) {
+            clearTimeout(timer);
+          }
+          if (this.activeTransitionPromise === inFlight) {
+            this.activeTransitionPromise = null;
+          }
+        }
       }
 
       this.state.transitioning = true;
@@ -759,6 +806,34 @@ export class VpnService {
     })();
 
     return this.shutdownPromise;
+  }
+
+  private getTransitionBlockError(): { success: false; message: string; code: number } | null {
+    if (this.isShuttingDown) {
+      return { success: false, message: 'Application is shutting down', code: 409 };
+    }
+    if (this.state.transitioning) {
+      return { success: false, message: 'Connection change already in progress', code: 409 };
+    }
+    return null;
+  }
+
+  private async runWithTransitionLock<T>(fn: () => Promise<T>): Promise<T> {
+    this.state.transitioning = true;
+    let resolveTransition!: () => void;
+    const promise = new Promise<void>((resolve) => {
+      resolveTransition = resolve;
+    });
+    this.activeTransitionPromise = promise;
+    try {
+      return await fn();
+    } finally {
+      if (this.activeTransitionPromise === promise) {
+        this.activeTransitionPromise = null;
+        this.state.transitioning = false;
+      }
+      resolveTransition();
+    }
   }
 
   private emitState(): void {
@@ -972,7 +1047,7 @@ export class VpnService {
     } catch {}
   }
 
-  private startGpclient(portal: string): void {
+  private startGpclient(portal: string): { ok: true } | { ok: false; error: string } {
     this.logMessage(
       `Starting: gpclient connect ${portal} --browser --auto-gateway --cookie-cache`,
       'info',
@@ -1061,12 +1136,17 @@ export class VpnService {
           this.clearVpnConnectionState();
           this.emitState();
         });
+
+      return { ok: true };
     } catch (e) {
-      this.logMessage(`Failed to launch gpclient: ${e}`, 'error');
+      const error = e instanceof Error ? e.message : String(e);
+      const message = `Failed to launch gpclient: ${error}`;
+      this.logMessage(message, 'error');
       if (this.state.mode === 'globalprotect') {
         this.clearVpnConnectionState();
         this.emitState();
       }
+      return { ok: false, error: message };
     }
   }
 }

@@ -20,12 +20,13 @@ describe('Desktop Assets & Config', () => {
     }
   });
 
-  it('configures Electrobun for Linux without CEF and with exitOnLastWindowClosed disabled', async () => {
+  it('configures Electrobun for Linux without CEF, exitOnLastWindowClosed disabled, and native RPC transport', async () => {
     const cfg = (await import('./electrobun.config.ts')).default;
     expect(cfg.app.name).toBe('GP Connect');
     expect(cfg.app.identifier).toBe('id.gpconnect.desktop');
     expect(cfg.app.version).toBe('2.0.0');
     expect(cfg.build.linux?.bundleCEF).toBe(false);
     expect(cfg.runtime?.exitOnLastWindowClosed).toBe(false);
+    expect(cfg.runtime?.rpcTransport).toBe('native');
   });
 });

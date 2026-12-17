@@ -182,6 +182,8 @@ export function buildTrayState(
 export class DesktopLifecycleController {
   private readonly deps: DesktopLifecycleDeps;
   private lastSnapshot: VpnStatusSnapshot = INITIAL_SNAPSHOT;
+  private lastTrayIconPath: string | null = null;
+  private lastTrayMenuKey: string | null = null;
   private isQuitting = false;
   private quitPromise: Promise<void> | null = null;
 
@@ -261,6 +263,9 @@ export class DesktopLifecycleController {
           this.deps.tray?.remove?.();
         } catch {
           // Ignore tray removal errors during shutdown
+        } finally {
+          this.lastTrayIconPath = null;
+          this.lastTrayMenuKey = null;
         }
         this.deps.onExit(0);
       }
@@ -274,7 +279,14 @@ export class DesktopLifecycleController {
     const win = this.deps.getWindow();
     const windowVisible = windowVisibleOverride ?? Boolean(win && win.isVisible());
     const render = buildTrayState(this.lastSnapshot, windowVisible);
-    this.deps.tray.setImage(render.iconPath);
-    this.deps.tray.setMenu(render.menu);
+    if (render.iconPath !== this.lastTrayIconPath) {
+      this.deps.tray.setImage(render.iconPath);
+      this.lastTrayIconPath = render.iconPath;
+    }
+    const menuKey = JSON.stringify(render.menu);
+    if (menuKey !== this.lastTrayMenuKey) {
+      this.deps.tray.setMenu(render.menu);
+      this.lastTrayMenuKey = menuKey;
+    }
   }
 }

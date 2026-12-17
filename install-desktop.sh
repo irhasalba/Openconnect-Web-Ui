@@ -22,7 +22,8 @@ echo ""
 if [ ! -d "$SCRIPT_DIR/node_modules" ]; then
     echo "📦 Installing Bun dependencies..."
     "$BUN_BIN" install
-elif [ ! -d "$SCRIPT_DIR/.hutch/devkit" ]; then
+fi
+if [ ! -d "$SCRIPT_DIR/.hutch/devkit" ]; then
     echo "🔧 Preparing Electrobun Hutch devkit..."
     "$BUN_BIN" run prepare
 fi
@@ -36,7 +37,7 @@ if [ ! -d "$BUNDLE_DIR" ] || [ ! -x "$BUNDLE_DIR/bin/launcher" ]; then
     exit 1
 fi
 
-DATA_DIR="$HOME/.local/share/gp-connect"
+DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/gp-connect"
 APP_DIR="$DATA_DIR/app"
 STAGE_DIR="$DATA_DIR/.app.staging.$$"
 ICON_DIR="$HOME/.local/share/icons/hicolor/256x256/apps"
@@ -48,8 +49,19 @@ cleanup() {
     rm -rf "$STAGE_DIR"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 mkdir -p "$DATA_DIR" "$ICON_DIR" "$APPS_DIR"
+chmod 0700 "$DATA_DIR"
+
+LEGACY_DB="$SCRIPT_DIR/portals.db"
+TARGET_DB="$DATA_DIR/portals.db"
+if [ -f "$LEGACY_DB" ] && [ ! -e "$TARGET_DB" ]; then
+    echo "📦 Migrating legacy portals.db to $TARGET_DB..."
+    LEGACY_DB_PATH="$LEGACY_DB" GP_CONNECT_DB_PATH="$TARGET_DB" "$BUN_BIN" -e \
+        "import { openDatabase } from './src/bun/db'; openDatabase({ legacyCandidates: [process.env.LEGACY_DB_PATH!] }).close();"
+fi
 
 echo "📁 Installing app bundle to $APP_DIR (preserving portals.db)..."
 rm -rf "$STAGE_DIR"
@@ -82,7 +94,7 @@ Exec=${EXEC_ENTRY}
 Icon=gp-connect
 Terminal=false
 Categories=Network;Utility;
-StartupWMClass=GP Connect
+StartupWMClass=GPConnect-dev
 EOF
 chmod 0644 "$DESKTOP_FILE"
 

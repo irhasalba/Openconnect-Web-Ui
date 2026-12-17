@@ -1,4 +1,4 @@
-import { BrowserView, BrowserWindow, Tray, type MenuItemConfig } from 'electrobun/bun';
+import Electrobun, { BrowserView, BrowserWindow, Tray, type MenuItemConfig } from 'electrobun/bun';
 import type { GpConnectRPC } from '../shared/rpc';
 import { openDatabase } from './db';
 import { acquireSingleInstance } from './single-instance';
@@ -40,6 +40,7 @@ function createAppTray(
     return { tray: null, trayAdapter: null, trayAvailable: false };
   }
 
+  let createdTray: Tray | null = null;
   try {
     const initialRender = buildTrayState(initialSnapshot, true);
     const tray = new Tray({
@@ -49,6 +50,7 @@ function createAppTray(
       width: 32,
       height: 32,
     });
+    createdTray = tray;
 
     // Electrobun's Tray constructor catches FFI errors internally and leaves id === 0.
     if (tray.id <= 0) {
@@ -66,6 +68,11 @@ function createAppTray(
 
     return { tray, trayAdapter, trayAvailable: true };
   } catch {
+    try {
+      createdTray?.remove();
+    } catch {
+      // Ignore cleanup errors if tray creation or initial menu setup failed
+    }
     return { tray: null, trayAdapter: null, trayAvailable: false };
   }
 }
@@ -91,6 +98,16 @@ async function main(): Promise<void> {
   let activeWindow: BrowserWindow<ReturnType<typeof createRpc>> | null = null;
   let activeWindowAdapter: WindowAdapter | null = null;
   let activeRpc: ReturnType<typeof createRpc> | null = null;
+  let shutdownFinished = false;
+
+  function sendToActiveWindow(send: (rpc: NonNullable<typeof activeRpc>) => unknown): void {
+    if (!activeWindow || !activeRpc) return;
+    try {
+      void Promise.resolve(send(activeRpc)).catch(() => {});
+    } catch {
+      // Ignore disposed or broken RPC bridge errors
+    }
+  }
 
   function createRpc() {
     return BrowserView.defineRPC<GpConnectRPC>({
@@ -99,9 +116,7 @@ async function main(): Promise<void> {
           getInitialState: () => vpnService.getInitialState(),
           checkTools: async () => {
             const tools = await vpnService.checkTools();
-            if (activeWindow && activeRpc) {
-              void Promise.resolve(activeRpc.send.toolsChanged(tools)).catch(() => {});
-            }
+            sendToActiveWindow((rpc) => rpc.send.toolsChanged(tools));
             return tools;
           },
           listPortals: () => vpnService.listPortals(),
@@ -195,6 +210,7 @@ async function main(): Promise<void> {
       }
     },
     onExit: (code) => {
+      shutdownFinished = true;
       process.exit(code);
     },
   });
@@ -207,13 +223,20 @@ async function main(): Promise<void> {
   });
 
   unsubscribeState = vpnService.onStateChange((snapshot) => {
-    if (activeWindow && activeRpc) {
-      void Promise.resolve(activeRpc.send.statusChanged(snapshot)).catch(() => {});
-    }
     controller?.onStatusChanged(snapshot);
+    sendToActiveWindow((rpc) => rpc.send.statusChanged(snapshot));
   });
 
   controller.onStatusChanged(initialSnapshot);
+
+  // Veto Electrobun's built-in quit sequence (SIGINT/SIGTERM/OS quit) until
+  // DesktopLifecycleController.quit() finishes shutting down active VPN tunnels.
+  Electrobun.events.on('before-quit', (event: unknown) => {
+    if (controller && (!controller.quitting || !shutdownFinished)) {
+      (event as { response?: { allow: boolean } }).response = { allow: false };
+      void controller.quit();
+    }
+  });
 
   process.on('SIGINT', () => {
     void controller?.quit();

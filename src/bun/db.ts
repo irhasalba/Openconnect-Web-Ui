@@ -50,11 +50,22 @@ function getDefaultLegacyCandidates(
   env: Record<string, string | undefined> = process.env,
 ): string[] {
   const candidates: string[] = [];
-  const legacyEnv = env.GP_CONNECT_LEGACY_DB_PATH?.trim();
-  if (legacyEnv) {
-    candidates.push(legacyEnv);
+  const seen = new Set<string>();
+  const addCandidate = (candidate: string | undefined): void => {
+    const trimmed = candidate?.trim();
+    if (!trimmed) return;
+    const resolved = path.resolve(trimmed);
+    if (seen.has(resolved)) return;
+    seen.add(resolved);
+    candidates.push(trimmed);
+  };
+
+  addCandidate(env.GP_CONNECT_LEGACY_DB_PATH);
+  const pwd = env.PWD?.trim();
+  if (pwd) {
+    addCandidate(path.join(pwd, 'portals.db'));
   }
-  candidates.push(path.join(process.cwd(), 'portals.db'));
+  addCandidate(path.join(process.cwd(), 'portals.db'));
   return candidates;
 }
 

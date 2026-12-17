@@ -969,5 +969,207 @@ describe('VpnService', () => {
       await waitForCondition(() => gpSvc.getStatusSnapshot().status === 'disconnected');
       expect(gpSvc.getStatusSnapshot().log.some((l) => l.level === 'warning')).toBe(true);
     });
+
+    it('rejects connectGlobalProtect with 400 when gpclient or openconnect is missing and returns 500 if spawnConnect throws synchronously', async () => {
+      let spawnCalled = 0;
+      const { svc: noGpclient } = setupService({
+        gpBackend: {
+          whichGpclient: () => false,
+          spawnConnect: () => {
+            spawnCalled += 1;
+            throw new Error('should not spawn');
+          },
+        },
+      });
+      const r1 = await noGpclient.connectGlobalProtect({ portal: 'vpn.example.com' });
+      expect(r1.success).toBe(false);
+      if (!r1.success) {
+        expect(r1.code).toBe(400);
+        expect(r1.message).toMatch(/gpclient/i);
+      }
+      expect(spawnCalled).toBe(0);
+      expect(noGpclient.getStatusSnapshot().status).toBe('disconnected');
+
+      const { svc: noOpenconnect } = setupService({
+        gpBackend: {
+          whichOpenconnect: () => false,
+          spawnConnect: () => {
+            spawnCalled += 1;
+            throw new Error('should not spawn');
+          },
+        },
+      });
+      const r2 = await noOpenconnect.connectGlobalProtect({ portal: 'vpn.example.com' });
+      expect(r2.success).toBe(false);
+      if (!r2.success) {
+        expect(r2.code).toBe(400);
+        expect(r2.message).toMatch(/openconnect/i);
+      }
+      expect(spawnCalled).toBe(0);
+      expect(noOpenconnect.getStatusSnapshot().status).toBe('disconnected');
+
+      const { svc: throwSvc } = setupService({
+        gpBackend: {
+          spawnConnect: () => {
+            throw new Error('ENOENT gpclient');
+          },
+        },
+      });
+      const r3 = await throwSvc.connectGlobalProtect({ portal: 'vpn.example.com' });
+      expect(r3).toEqual({
+        success: false,
+        code: 500,
+        message: 'Failed to launch gpclient: ENOENT gpclient',
+      });
+      const snap = throwSvc.getStatusSnapshot();
+      expect(snap.status).toBe('disconnected');
+      expect(snap.connected).toBe(false);
+      expect(snap.mode).toBeNull();
+      expect(snap.portal).toBeNull();
+      expect(snap.log.some((l) => l.level === 'error' && l.message.includes('ENOENT gpclient'))).toBe(
+        true,
+      );
+    });
+
+    it('cancels pending switch without starting next tunnel if shutdown() runs during disconnectBeforeSwitch()', async () => {
+      const slowDown = createDeferred<{ ok: boolean; exitCode: number }>();
+      let downGateArmed = false;
+      const wgCalls: Array<{ action: string; iface: string }> = [];
+      let gpSpawnCalls = 0;
+
+      const { svc: wgSwitchSvc } = setupService({
+        statsIntervalMs: 25,
+        wgBackend: {
+          runWgQuick: async (action, iface) => {
+            wgCalls.push({ action, iface });
+            if (action === 'down' && downGateArmed) {
+              return slowDown.promise;
+            }
+            return { ok: true, exitCode: 0 };
+          },
+        },
+        gpBackend: {
+          spawnConnect: () => {
+            gpSpawnCalls += 1;
+            throw new Error('GP must not spawn during shutdown');
+          },
+        },
+      });
+
+      const profA = wgSwitchSvc.importWgProfile({ name: 'Switch A', config: VALID_WG_CONF });
+      const profB = wgSwitchSvc.importWgProfile({ name: 'Switch B', config: VALID_WG_CONF });
+      if (!profA.success || !profB.success) throw new Error('import failed');
+
+      await wgSwitchSvc.connectWireGuard({ id: profA.profile.id });
+      downGateArmed = true;
+
+      // Start WG -> WG switch, then invoke shutdown() while disconnectBeforeSwitch is awaiting 'down'
+      const switchPromise = wgSwitchSvc.connectWireGuard({ id: profB.profile.id });
+      await waitForCondition(() => wgCalls.some((c) => c.action === 'down'));
+
+      const shutdownPromise = wgSwitchSvc.shutdown();
+      slowDown.resolve({ ok: true, exitCode: 0 });
+
+      const [switchRes] = await Promise.all([switchPromise, shutdownPromise]);
+      expect(switchRes).toEqual({
+        success: false,
+        message: 'Application is shutting down',
+        code: 409,
+      });
+      expect(wgCalls).toEqual([
+        { action: 'up', iface: profA.profile.interface_name },
+        { action: 'down', iface: profA.profile.interface_name },
+      ]);
+      expect(wgSwitchSvc.getStatusSnapshot().status).toBe('disconnected');
+
+      // Also verify WG -> GP switch aborts cleanly without spawning GP when shutdown() interrupts disconnectBeforeSwitch()
+      const slowGpDown = createDeferred<{ ok: boolean; exitCode: number }>();
+      let gpDownArmed = false;
+      const wgToGpCalls: Array<{ action: string; iface: string }> = [];
+      const { svc: gpSwitchSvc } = setupService({
+        statsIntervalMs: 25,
+        wgBackend: {
+          runWgQuick: async (action, iface) => {
+            wgToGpCalls.push({ action, iface });
+            if (action === 'down' && gpDownArmed) {
+              return slowGpDown.promise;
+            }
+            return { ok: true, exitCode: 0 };
+          },
+        },
+        gpBackend: {
+          spawnConnect: () => {
+            gpSpawnCalls += 1;
+            throw new Error('GP must not spawn during shutdown');
+          },
+        },
+      });
+
+      const profGp = gpSwitchSvc.importWgProfile({ name: 'Before GP', config: VALID_WG_CONF });
+      if (!profGp.success) throw new Error('import failed');
+      await gpSwitchSvc.connectWireGuard({ id: profGp.profile.id });
+      gpDownArmed = true;
+
+      const gpSwitchPromise = gpSwitchSvc.connectGlobalProtect({ portal: 'vpn.example.com' });
+      await waitForCondition(() => wgToGpCalls.some((c) => c.action === 'down'));
+
+      const gpShutdownPromise = gpSwitchSvc.shutdown();
+      slowGpDown.resolve({ ok: true, exitCode: 0 });
+
+      const [gpSwitchRes] = await Promise.all([gpSwitchPromise, gpShutdownPromise]);
+      expect(gpSwitchRes).toEqual({
+        success: false,
+        message: 'Application is shutting down',
+        code: 409,
+      });
+      expect(gpSpawnCalls).toBe(0);
+      expect(gpSwitchSvc.getStatusSnapshot().status).toBe('disconnected');
+    });
+
+    it('immediately tears down newly brought-up WireGuard tunnel and skips ticker when shutdown() occurs during runWgQuick("up")', async () => {
+      const slowUp = createDeferred<{ ok: boolean; exitCode: number }>();
+      const actions: Array<{ action: string; iface: string }> = [];
+      let statsCalls = 0;
+
+      const { svc } = setupService({
+        statsIntervalMs: 20,
+        wgBackend: {
+          runWgQuick: async (action, iface) => {
+            actions.push({ action, iface });
+            if (action === 'up') return slowUp.promise;
+            return { ok: true, exitCode: 0 };
+          },
+          getStats: () => {
+            statsCalls += 1;
+            return { active: true, stats: null };
+          },
+        },
+      });
+
+      const prof = svc.importWgProfile({ name: 'RaceUp', config: VALID_WG_CONF });
+      if (!prof.success) throw new Error('import failed');
+
+      const connectPromise = svc.connectWireGuard({ id: prof.profile.id });
+      await waitForCondition(() => svc.getStatusSnapshot().status === 'connecting');
+
+      const shutdownPromise = svc.shutdown();
+      slowUp.resolve({ ok: true, exitCode: 0 });
+
+      const [connectRes] = await Promise.all([connectPromise, shutdownPromise]);
+      expect(connectRes).toEqual({
+        success: false,
+        message: 'Application is shutting down',
+        code: 409,
+      });
+      expect(actions).toEqual([
+        { action: 'up', iface: prof.profile.interface_name },
+        { action: 'down', iface: prof.profile.interface_name },
+      ]);
+      expect(svc.getStatusSnapshot().status).toBe('disconnected');
+      expect(svc.getStatusSnapshot().connected).toBe(false);
+
+      await new Promise((r) => setTimeout(r, 60));
+      expect(statsCalls).toBe(0);
+    });
   });
 });

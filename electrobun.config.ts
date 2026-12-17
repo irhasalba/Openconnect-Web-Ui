@@ -27,5 +27,6 @@ export default {
   },
   runtime: {
     exitOnLastWindowClosed: false,
+    rpcTransport: 'native',
   },
 } satisfies ElectrobunConfig;

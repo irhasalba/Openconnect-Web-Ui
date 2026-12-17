@@ -174,4 +174,55 @@ describe('src/bun/db.ts', () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('migrates legacy portals.db from env.PWD when process.cwd() points elsewhere without overwriting existing DB', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gp-db-pwd-'));
+    const origCwd = process.cwd();
+    try {
+      const repoDir = path.join(tmp, 'repo');
+      const bundleBinDir = path.join(tmp, 'bundle', 'bin');
+      const xdgDir = path.join(tmp, 'xdg');
+      fs.mkdirSync(repoDir, { recursive: true });
+      fs.mkdirSync(bundleBinDir, { recursive: true });
+
+      const pwdLegacyPath = path.join(repoDir, 'portals.db');
+      const seed = new Database(pwdLegacyPath);
+      seed.exec('CREATE TABLE portals (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE)');
+      seed.query('INSERT INTO portals (name, url) VALUES (?, ?)').run('Repo', 'pwd.corp.test');
+      seed.close();
+
+      process.chdir(bundleBinDir);
+      const firstOpen = openDatabase({
+        env: { XDG_DATA_HOME: xdgDir, PWD: repoDir },
+      });
+      try {
+        expect(firstOpen.migratedFrom).toBe(pwdLegacyPath);
+        const rows = firstOpen.db.query('SELECT name, url FROM portals').all() as Array<{
+          name: string;
+          url: string;
+        }>;
+        expect(rows).toEqual([{ name: 'Repo', url: 'pwd.corp.test' }]);
+        firstOpen.db.query('INSERT INTO portals (name, url) VALUES (?, ?)').run('Target', 'kept.corp.test');
+      } finally {
+        firstOpen.close();
+      }
+
+      // Subsequent open must never overwrite existing target DB even when env.PWD legacy DB exists
+      const secondOpen = openDatabase({
+        env: { XDG_DATA_HOME: xdgDir, PWD: repoDir },
+      });
+      try {
+        expect(secondOpen.migratedFrom).toBeNull();
+        const rows = secondOpen.db.query('SELECT url FROM portals ORDER BY id ASC').all() as Array<{
+          url: string;
+        }>;
+        expect(rows).toEqual([{ url: 'pwd.corp.test' }, { url: 'kept.corp.test' }]);
+      } finally {
+        secondOpen.close();
+      }
+    } finally {
+      process.chdir(origCwd);
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
