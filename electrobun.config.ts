@@ -2,7 +2,7 @@ import type { ElectrobunConfig } from 'electrobun';
 
 export default {
   app: {
-    name: 'GP Connect',
+    name: 'AIOVpn',
     identifier: 'id.gpconnect.desktop',
     version: '2.0.0',
   },

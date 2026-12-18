@@ -1,5 +1,5 @@
 #!/bin/bash
-# GP Connect - Setup Script (Desktop Edition)
+# AIOVpn - Setup Script (Desktop Edition)
 
 set -e
 
@@ -7,7 +7,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
 echo "=============================================="
-echo "   GP Connect - Setup Script (Desktop)"
+echo "   AIOVpn - Setup Script (Desktop)"
 echo "=============================================="
 echo ""
 
@@ -108,7 +108,7 @@ echo "%sudo ALL=(ALL) NOPASSWD: ${OPENCONNECT_BIN}, ${GPCLIENT_BIN}, ${GPAUTH_BI
 sudo chmod 0440 "$SUDOERS_FILE"
 echo "✅ Sudoers rule configured at $SUDOERS_FILE."
 
-# Allow Ubuntu AppArmor wg-quick profile (25.04+/26.04+) to read GP Connect temp configs
+# Allow Ubuntu AppArmor wg-quick profile (25.04+/26.04+) to read AIOVpn temp configs
 if [ -f /etc/apparmor.d/wg-quick ]; then
     echo ""
     echo "🛡️  Configuring AppArmor local override for wg-quick..."

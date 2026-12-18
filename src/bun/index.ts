@@ -44,7 +44,7 @@ function createAppTray(
   try {
     const initialRender = buildTrayState(initialSnapshot, true);
     const tray = new Tray({
-      title: 'GP Connect',
+      title: 'AIOVpn',
       image: initialRender.iconPath,
       template: false,
       width: 32,
@@ -148,7 +148,7 @@ async function main(): Promise<void> {
   function createAppWindow(): WindowAdapter {
     const rpc = createRpc();
     const win = new BrowserWindow({
-      title: 'GP Connect',
+      title: 'AIOVpn',
       url: 'views://mainview/index.html',
       frame: { width: 460, height: 660, x: 120, y: 120 },
       rpc,
@@ -249,6 +249,6 @@ async function main(): Promise<void> {
 }
 
 void main().catch((err) => {
-  console.error('Failed to start GP Connect:', err);
+  console.error('Failed to start AIOVpn:', err);
   process.exit(1);
 });

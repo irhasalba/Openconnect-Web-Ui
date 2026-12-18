@@ -1,10 +1,10 @@
-# GP Connect - Dual-Mode GlobalProtect & WireGuard Linux Desktop Client
+# AIOVpn - Dual-Mode GlobalProtect & WireGuard Linux Desktop Client
 
-Native Linux desktop client (v2.0) for **GlobalProtect VPN** (`gpclient` from [yuezk/GlobalProtect-openconnect](https://github.com/yuezk/GlobalProtect-openconnect)) and **WireGuard VPN** (`wg-quick` / `wg`), built with **Electrobun** and **Bun**.
+Native Linux desktop client (v2.0, formerly **GP Connect**) for **GlobalProtect VPN** (`gpclient` from [yuezk/GlobalProtect-openconnect](https://github.com/yuezk/GlobalProtect-openconnect)) and **WireGuard VPN** (`wg-quick` / `wg`), built with **Electrobun** and **Bun**.
 
 ## Architecture Overview
 
-GP Connect v2.0 replaces the legacy local HTTP server and browser UI with a compact native desktop application:
+AIOVpn v2.0 replaces the legacy local HTTP server and browser UI with a compact native desktop application:
 
 - **Native Desktop Shell**: **Electrobun** (`bundleCEF: false`, `rpcTransport: 'native'`) using Linux **WebKitGTK 4.1**, **GTK3**, and **Ayatana AppIndicator3** — no embedded Chromium/CEF and zero open TCP/WebSocket ports.
 - **Typed IPC**: **Electroview RPC** (`src/shared/rpc.ts`) connects the Bun main process (`src/bun/index.ts`) and WebKitGTK view (`src/mainview/app.ts`) over Electrobun's native bridge with real-time push updates (`statusChanged`, `toolsChanged`) and zero HTTP polling.
@@ -42,7 +42,7 @@ Run the setup script from the repository root:
 2. Install `openconnect`, `wireguard-tools`, and Electrobun Linux runtime libraries (`libwebkit2gtk-4.1-0`, `libgtk-3-0` / `libgtk-3-0t64`, `libayatana-appindicator3-1`, `librsvg2-2` on `apt`, or print equivalent commands for `dnf`/`pacman`).
 3. Run `bun install` and prepare the Electrobun Hutch devkit (`.hutch/devkit/`).
 4. Configure passwordless sudo at `/etc/sudoers.d/globalprotect-openconnect` for `openconnect`, `gpclient`, `gpauth`, `wg-quick`, and `wg`.
-5. Configure Ubuntu's AppArmor local override (`/etc/apparmor.d/local/wg-quick`) when `/etc/apparmor.d/wg-quick` is present so `wg-quick` can read GP Connect's transient runtime configs.
+5. Configure Ubuntu's AppArmor local override (`/etc/apparmor.d/local/wg-quick`) when `/etc/apparmor.d/wg-quick` is present so `wg-quick` can read AIOVpn's transient runtime configs.
 
 Verify passwordless sudo:
 
@@ -64,16 +64,16 @@ Build and install the standalone desktop app and `.desktop` launchers:
 What `./install-desktop.sh` does:
 - Ensures dependencies (`node_modules`) and `.hutch/devkit` are prepared, then runs `bun run build`.
 - Creates `$XDG_DATA_HOME/gp-connect` (default `~/.local/share/gp-connect`) with mode `0700` and, if a legacy `<repo>/portals.db` exists while the target `portals.db` does not, migrates it automatically (including `-wal`/`-shm` sidecars) with mode `0600` without ever overwriting an existing database.
-- Installs the built Linux bundle (`build/dev-linux-x64/GPConnect-dev`) into `$XDG_DATA_HOME/gp-connect/app/` without touching `portals.db`.
+- Installs the built Linux bundle (`build/dev-linux-x64/AIOVpn-dev`) into `$XDG_DATA_HOME/gp-connect/app/` without touching `portals.db`.
 - Installs the `256x256` icon to `~/.local/share/icons/hicolor/256x256/apps/gp-connect.png`.
-- Writes `~/.local/share/applications/gp-connect.desktop` pointing `Exec` to the installed `app/bin/launcher` with `StartupWMClass=GPConnect-dev` for dock/taskbar grouping.
+- Writes `~/.local/share/applications/gp-connect.desktop` (`Name=AIOVpn`) pointing `Exec` to the installed `app/bin/launcher` with `StartupWMClass=AIOVpn-dev` for dock/taskbar grouping.
 - If `~/Desktop` exists, copies the launcher to `~/Desktop/gp-connect.desktop`, marks it executable (`chmod +x`), and marks it trusted (`gio set ... metadata::trusted true` when `gio` is available) so you can double-click it directly.
 
 Re-running `./install-desktop.sh` after pulling updates replaces the installed `app/` bundle cleanly while preserving your saved portals, WireGuard profiles, and preferences in `portals.db`.
 
 ## Usage
 
-Launch **GP Connect** from your desktop application menu or double-click the **GP Connect** desktop shortcut. Launching it a second time brings the existing window to the front.
+Launch **AIOVpn** from your desktop application menu or double-click the **AIOVpn** desktop shortcut. Launching it a second time brings the existing window to the front.
 
 ### GlobalProtect Mode (1-Click Flow)
 1. Select **GlobalProtect** in the mode switcher.
@@ -91,18 +91,20 @@ Launch **GP Connect** from your desktop application menu or double-click the **G
 
 ### System Tray & Window Behavior
 
-- **Close window (`X`)**: When a system tray host (`org.kde.StatusNotifierWatcher`) is active, closing the window hides GP Connect to the tray without disconnecting your VPN. If no tray host is available, closing the window disconnects any active tunnel and exits.
+- **Close window (`X`)**: When a system tray host (`org.kde.StatusNotifierWatcher`) is active, closing the window hides AIOVpn to the tray without disconnecting your VPN. If no tray host is available, closing the window disconnects any active tunnel and exits.
 - **Tray menu**: Shows current connection status, **Show Window** / **Hide Window**, **Disconnect** (when connecting/connected), and **Quit**.
-- **Full exit**: Choose **Quit** from the tray menu, click **Quit App** in **Settings**, or send `SIGINT`/`SIGTERM` (also intercepted via Electrobun's `before-quit` hook on desktop session quit). GP Connect cleanly disconnects active tunnels (waiting for any in-flight switch/connect up to 40s), stops background timers, closes SQLite, and removes its single-instance socket before exiting.
+- **Full exit**: Choose **Quit** from the tray menu, click **Quit App** in **Settings**, or send `SIGINT`/`SIGTERM` (also intercepted via Electrobun's `before-quit` hook on desktop session quit). AIOVpn cleanly disconnects active tunnels (waiting for any in-flight switch/connect up to 40s), stops background timers, closes SQLite, and removes its single-instance socket before exiting.
 
 ## XDG Storage & Automatic Legacy Migration
 
-GP Connect stores portals, WireGuard profiles, and UI preferences (`ui_mode`, `last_portal`, `recent_portals`, `last_wg_profile_id`) in SQLite:
+AIOVpn stores portals, WireGuard profiles, and UI preferences (`ui_mode`, `last_portal`, `recent_portals`, `last_wg_profile_id`) in SQLite:
 
 - **Default path**: `$XDG_DATA_HOME/gp-connect/portals.db` (defaults to `~/.local/share/gp-connect/portals.db`).
 - **Override**: Set `GP_CONNECT_DB_PATH` to use a custom database path.
 - **Permissions**: The data directory is created with mode `0700` and `portals.db` with mode `0600`.
-- **Automatic v1 migration**: If the target XDG `portals.db` does not exist, GP Connect migrates a legacy `portals.db` (plus any `-wal`/`-shm` sidecars) with mode `0600` without overwriting any existing target database. Migration runs automatically during `./install-desktop.sh` (from `<repo>/portals.db`) and on app startup by checking `$GP_CONNECT_LEGACY_DB_PATH`, `$PWD/portals.db` (covering `bun run dev` launched from the repo root since Electrobun's launcher `chdir`s into `<bundle>/bin/`), and `process.cwd()/portals.db`.
+- **Automatic v1 migration**: If the target XDG `portals.db` does not exist, AIOVpn migrates a legacy `portals.db` (plus any `-wal`/`-shm` sidecars) with mode `0600` without overwriting any existing target database. Migration runs automatically during `./install-desktop.sh` (from `<repo>/portals.db`) and on app startup by checking `$GP_CONNECT_LEGACY_DB_PATH`, `$PWD/portals.db` (covering `bun run dev` launched from the repo root since Electrobun's launcher `chdir`s into `<bundle>/bin/`), and `process.cwd()/portals.db`.
+
+> **Compatibility note:** Existing internal identifiers and paths (`gp-connect` data/runtime directories, `gp-connect.desktop`, `GP_CONNECT_DB_PATH`, `GP_CONNECT_LEGACY_DB_PATH`, `id.gpconnect.desktop`, and AppArmor rules) are intentionally preserved from the original **GP Connect** release so upgrades keep existing databases and system rules intact.
 
 ## Development
 
@@ -113,7 +115,7 @@ bun install
 # Run Electrobun desktop app in dev mode
 bun run dev
 
-# Build the Linux app bundle (outputs to build/dev-linux-x64/GPConnect-dev)
+# Build the Linux app bundle (outputs to build/dev-linux-x64/AIOVpn-dev)
 bun run build
 
 # Run the full test suite
@@ -146,7 +148,7 @@ sudo apparmor_parser -r /etc/apparmor.d/wg-quick
 Install [GlobalProtect-openconnect](https://github.com/yuezk/GlobalProtect-openconnect) (`gpclient`) and `openconnect` (via `./setup.sh` or your distro package manager). Both are checked before starting a GlobalProtect connection.
 
 ### System tray icon not visible (GNOME)
-GNOME Shell does not include an AppIndicator tray by default. Install and enable the AppIndicator extension (`gnome-shell-extension-appindicator`). When no `StatusNotifierWatcher` is active, GP Connect automatically falls back to exiting cleanly when the main window is closed.
+GNOME Shell does not include an AppIndicator tray by default. Install and enable the AppIndicator extension (`gnome-shell-extension-appindicator`). When no `StatusNotifierWatcher` is active, AIOVpn automatically falls back to exiting cleanly when the main window is closed.
 
 ### Browser does not open for SAML login
 1. Ensure you are running inside an active desktop session (`DISPLAY` or `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`).

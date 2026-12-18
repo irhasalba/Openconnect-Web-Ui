@@ -164,7 +164,7 @@ function parseRecentPortals(raw: string | undefined): string[] {
 }
 
 /**
- * Open the GP Connect SQLite database, running one-time legacy migration
+ * Open the AIOVpn SQLite database, running one-time legacy migration
  * if needed, enforcing restrictive permissions, and initializing schema.
  */
 export function openDatabase(options?: OpenDatabaseOptions): AppDatabase {

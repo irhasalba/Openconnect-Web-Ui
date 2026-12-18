@@ -15,7 +15,7 @@ else
 fi
 
 echo "=============================================="
-echo "   GP Connect - Desktop App Installer"
+echo "   AIOVpn - Desktop App Installer"
 echo "=============================================="
 echo ""
 
@@ -28,10 +28,10 @@ if [ ! -d "$SCRIPT_DIR/.hutch/devkit" ]; then
     "$BUN_BIN" run prepare
 fi
 
-echo "🔨 Building GP Connect desktop bundle..."
+echo "🔨 Building AIOVpn desktop bundle..."
 "$BUN_BIN" run build
 
-BUNDLE_DIR="$SCRIPT_DIR/build/dev-linux-x64/GPConnect-dev"
+BUNDLE_DIR="$SCRIPT_DIR/build/dev-linux-x64/AIOVpn-dev"
 if [ ! -d "$BUNDLE_DIR" ] || [ ! -x "$BUNDLE_DIR/bin/launcher" ]; then
     echo "❌ Expected Electrobun bundle not found at: $BUNDLE_DIR" >&2
     exit 1
@@ -88,13 +88,13 @@ cat > "$DESKTOP_FILE" <<EOF
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=GP Connect
+Name=AIOVpn
 Comment=Dual-Mode GlobalProtect & WireGuard VPN Client
 Exec=${EXEC_ENTRY}
 Icon=gp-connect
 Terminal=false
 Categories=Network;Utility;
-StartupWMClass=GPConnect-dev
+StartupWMClass=AIOVpn-dev
 EOF
 chmod 0644 "$DESKTOP_FILE"
 
@@ -113,7 +113,7 @@ if command -v update-desktop-database &> /dev/null; then
 fi
 
 echo ""
-echo "✅ GP Connect installed successfully!"
+echo "✅ AIOVpn installed successfully!"
 echo "   Launcher: $LAUNCHER_BIN"
 echo "   Desktop entry: $DESKTOP_FILE"
 if [ -d "$HOME/Desktop" ]; then

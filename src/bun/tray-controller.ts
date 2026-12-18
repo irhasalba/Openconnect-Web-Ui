@@ -170,7 +170,7 @@ export function buildTrayState(
 
   return {
     iconPath: TRAY_ICONS[snapshot.status] ?? TRAY_ICONS.disconnected,
-    tooltip: `GP Connect — ${statusLabel}`,
+    tooltip: `AIOVpn — ${statusLabel}`,
     menu,
   };
 }
