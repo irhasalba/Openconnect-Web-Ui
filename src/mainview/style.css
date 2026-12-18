@@ -1,5 +1,6 @@
 /* ===== GP Connect - Compact Desktop UI ===== */
 :root {
+  color-scheme: dark;
   --bg: #0d1117;
   --bg-secondary: #161b22;
   --bg-tertiary: #1c2128;
@@ -441,15 +442,28 @@ pre,
 .portal-select-row select {
   flex: 1;
   min-width: 0;
-  padding: 8px 10px;
-  background: var(--bg);
+  padding: 8px 32px 8px 10px;
+  /* WebKitGTK paints a light native fill over background unless appearance is cleared. */
+  -webkit-appearance: none;
+  appearance: none;
+  background-color: var(--bg);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238b949e' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 12px 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   color: var(--text);
   font-size: 13px;
   font-family: inherit;
+  cursor: pointer;
   outline: none;
   transition: border-color var(--transition);
+}
+
+.portal-select-row select option {
+  background-color: var(--bg-secondary);
+  color: var(--text);
 }
 
 .portal-select-row select:focus {
